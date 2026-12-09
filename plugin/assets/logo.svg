@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" shape-rendering="crispEdges">
+  <rect width="128" height="128" rx="18" fill="#c4d878"/>
+  <rect x="8" y="8" width="112" height="112" rx="12" fill="none" stroke="#0f380f" stroke-width="6"/>
+  <!-- Cute 32x32-inspired GameBoy Tamagotchi creature -->
+  <!-- Ears -->
+  <rect x="40" y="24" width="12" height="20" fill="#8bac0f" stroke="#0f380f" stroke-width="4"/>
+  <rect x="76" y="24" width="12" height="20" fill="#8bac0f" stroke="#0f380f" stroke-width="4"/>
+  <!-- Body -->
+  <rect x="30" y="42" width="68" height="54" rx="12" fill="#8bac0f" stroke="#0f380f" stroke-width="5"/>
+  <!-- Highlight -->
+  <rect x="38" y="48" width="14" height="8" fill="#c8df6a"/>
+  <!-- Eyes -->
+  <rect x="44" y="60" width="10" height="10" fill="#0f380f"/>
+  <rect x="44" y="60" width="4" height="4" fill="#c8df6a"/>
+  <rect x="74" y="60" width="10" height="10" fill="#0f380f"/>
+  <rect x="74" y="60" width="4" height="4" fill="#c8df6a"/>
+  <!-- Smile -->
+  <rect x="56" y="74" width="4" height="4" fill="#0f380f"/>
+  <rect x="60" y="78" width="8" height="4" fill="#0f380f"/>
+  <rect x="68" y="74" width="4" height="4" fill="#0f380f"/>
+  <!-- Arms waving -->
+  <rect x="18" y="54" width="12" height="18" fill="#8bac0f" stroke="#0f380f" stroke-width="4"/>
+  <rect x="98" y="54" width="12" height="18" fill="#8bac0f" stroke="#0f380f" stroke-width="4"/>
+  <!-- Feet -->
+  <rect x="42" y="96" width="14" height="10" fill="#306230" stroke="#0f380f" stroke-width="4"/>
+  <rect x="72" y="96" width="14" height="10" fill="#306230" stroke="#0f380f" stroke-width="4"/>
+</svg>

@@ -1,0 +1,298 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const http = require('node:http');
+
+const { TaskCoordinator, parseMarkdownChecklist } = require('../src/main/coordinator');
+const { LocalHttpServer } = require('../src/main/http-server');
+const { computeFormationTargets } = require('../src/renderer/formation');
+const { AntiDisturbController } = require('../src/renderer/anti-disturb');
+const { IdleBehaviorController, getVisibleHitRect } = require('../src/renderer/idle-behavior');
+const { getPalette, getTaskPalette, TASK_TINTS } = require('../src/shared/palettes');
+const { buildSpriteBuffer, GRID } = require('../src/renderer/sprites');
+
+test('TaskCoordinator separates top-level tasks (#1, #2) from subagents (1a, 1b) and syncs Plan steps', () => {
+  const coord = new TaskCoordinator();
+  try {
+    coord.handleEvent({
+      hookEventName: 'PreInvocation',
+      conversationId: 'conv-1',
+      lastUserInput: '开发桌宠核心'
+    });
+    coord.handleEvent({
+      hookEventName: 'PreToolUse',
+      conversationId: 'conv-1',
+      toolCall: {
+        name: 'update_steps',
+        args: {
+          steps: [
+            { title: '搭建架构', status: 'done' },
+            { title: '实现动画', status: 'in_progress' },
+            { title: '回归测试', status: 'pending' }
+          ]
+        }
+      }
+    });
+    coord.handleEvent({
+      hookEventName: 'PreToolUse',
+      conversationId: 'conv-1',
+      subagentId: 'sub-1',
+      toolCall: { name: 'invoke_subagent', args: { Role: '代码调研' } }
+    });
+    coord.handleEvent({
+      hookEventName: 'PreInvocation',
+      conversationId: 'conv-2',
+      lastUserInput: '修复登录鉴权'
+    });
+
+    const snap = coord.getSnapshot();
+    assert.equal(snap.isAllIdle, false);
+    assert.equal(snap.topTaskCount, 2, 'must count only top-level conversations as main tasks');
+    assert.equal(snap.subagentCount, 1);
+    assert.equal(snap.groups[0].pet.badge, '#1');
+    assert.equal(snap.groups[0].pet.taskNumber, 1);
+    assert.equal(snap.groups[0].pet.steps.length, 3);
+    assert.equal(snap.groups[0].subagents.length, 1);
+    assert.equal(snap.groups[0].subagents[0].badge, '1a');
+    assert.equal(snap.groups[0].subagents[0].taskNumber, 1, 'subagent must inherit parent taskNumber for color grouping');
+    assert.equal(snap.groups[1].pet.badge, '#2');
+    assert.equal(snap.groups[1].pet.taskNumber, 2);
+  } finally {
+    coord.destroy();
+  }
+});
+
+test('getTaskPalette assigns distinct retro colors per task and adapts light vs dark bubble UI', () => {
+  const homeDmg = getTaskPalette('dmg', 0);
+  assert.equal(homeDmg.id, getPalette('dmg').id);
+
+  const bodies = new Set();
+  for (let n = 1; n <= TASK_TINTS.length; n++) {
+    const pLight = getTaskPalette('dmg', n);
+    const pDark = getTaskPalette('dark', n);
+    bodies.add(pLight.sprite[3]);
+    assert.equal(pLight.sprite[3], pDark.sprite[3], 'sprite body hue stays consistent for same task');
+    assert.notEqual(pLight.ui.bg, pDark.ui.bg, 'dark theme uses dark bubble background');
+  }
+  assert.equal(bodies.size, TASK_TINTS.length, 'each of the 6 parallel task slots must have a unique body color');
+});
+
+test('parseMarkdownChecklist parses completed, active, pending, and failed items', () => {
+  const md = `
+# Plan
+- [x] Init repo
+- [/] Build sprites
+- [ ] Run tests
+- [!] Broken check
+`;
+  const steps = parseMarkdownChecklist(md);
+  assert.equal(steps.length, 4);
+  assert.deepEqual(steps.map((s) => s.status), ['done', 'in_progress', 'pending', 'failed']);
+});
+
+test('computeFormationTargets clusters subagents with parent, steps out alerts, and folds >5 groups into +N', () => {
+  const groups = [];
+  for (let i = 1; i <= 7; i++) {
+    groups.push({
+      id: `conv-${i}`,
+      taskNumber: i,
+      pet: {
+        id: `conv-${i}`,
+        isHome: false,
+        state: i === 2 ? 'alert' : 'dancing'
+      },
+      subagents: i === 1 ? [{ id: 'sub-1a', state: 'running' }] : []
+    });
+  }
+
+  const res = computeFormationTargets({
+    groups,
+    workArea: { width: 1920, height: 1040 },
+    scale: 2,
+    formation: 'bottom_lineup',
+    maxVisibleGroups: 5
+  });
+
+  assert.equal(res.overflowGroups.length, 2);
+  assert.equal(res.overflowBadge.count, 2);
+  assert.ok(res.targets['conv-1']);
+  assert.ok(res.targets['sub-1a']);
+  assert.equal(res.targets['sub-1a'].isSubagent, true);
+  assert.ok(res.targets['sub-1a'].size < res.targets['conv-1'].size, 'subagent must be smaller than top-level pet');
+  // Alert task #2 steps upward out of the bottom lineup
+  assert.ok(res.targets['conv-2'].y < res.targets['conv-1'].y, 'alert pet must step out of queue');
+  // 6th and 7th tasks are folded
+  assert.equal(res.targets['conv-6'], undefined);
+});
+
+test('AntiDisturbController hybrid mode: fast pass ghosts, linger dodges, Alt pins immediately', () => {
+  const ad = new AntiDisturbController();
+  const wa = { width: 1920, height: 1040 };
+
+  // 1. Fast cursor contact triggers ghost fade + click-through
+  const r1 = ad.update({
+    dt: 0.05,
+    isAllIdle: true,
+    mode: 'hybrid',
+    altHeld: false,
+    petX: 1700,
+    petY: 960,
+    petSize: 64,
+    cursor: { x: 1732, y: 992 },
+    workArea: wa
+  });
+  assert.equal(r1.clickThrough, true);
+
+  // 2. Lingering > 0.4s switches into active dodge movement
+  let rDodge = r1;
+  for (let i = 0; i < 12; i++) {
+    rDodge = ad.update({
+      dt: 0.05,
+      isAllIdle: true,
+      mode: 'hybrid',
+      altHeld: false,
+      petX: rDodge.x,
+      petY: rDodge.y,
+      petSize: 64,
+      cursor: { x: 1732, y: 992 },
+      workArea: wa
+    });
+  }
+  assert.equal(rDodge.stateOverride, 'dodge');
+  assert.equal(rDodge.clickThrough, false);
+
+  // 3. Holding Alt immediately pins pet & disables click-through
+  const rPin = ad.update({
+    dt: 0.05,
+    isAllIdle: true,
+    mode: 'hybrid',
+    altHeld: true,
+    petX: rDodge.x,
+    petY: rDodge.y,
+    petSize: 64,
+    cursor: { x: rDodge.x + 32, y: rDodge.y + 32 },
+    workArea: wa
+  });
+  assert.equal(rPin.pinnedByAlt, true);
+  assert.equal(rPin.clickThrough, false);
+});
+
+test('buildSpriteBuffer produces valid 32x32 buffers for every animation state', () => {
+  const states = ['idle', 'nap', 'peekaboo', 'listening', 'thinking', 'reading', 'dancing', 'running', 'alert', 'celebrate', 'dodge', 'edge_peek'];
+  for (const st of states) {
+    const buf = buildSpriteBuffer({ state: st, frame: 2, isSubagent: st === 'running', edgeSide: st === 'edge_peek' ? 'right' : null });
+    assert.equal(buf.length, GRID * GRID);
+    let filled = 0;
+    let outline = 0;
+    for (let i = 0; i < buf.length; i++) {
+      if (buf[i] > 0) filled++;
+      if (buf[i] === 1) outline++;
+    }
+    assert.ok(filled > 40, `state ${st} should render visible pixels`);
+    assert.ok(outline > 15, `state ${st} should have crisp pixel outline`);
+  }
+});
+
+test('IdleBehaviorController enters nap or peekaboo randomly after 10s idle and snaps to edge_peek near monitor borders', () => {
+  const wa = { width: 1920, height: 1040 };
+
+  // 1. Random < 0.5 -> nap after 10s
+  const ctrlNap = new IdleBehaviorController({ idleTimeoutMs: 10000, rng: () => 0.2 });
+  ctrlNap.markActivity(1000);
+  const before = ctrlNap.update({ nowMs: 9500, isAllIdle: true, petX: 900, petY: 960, petSize: 64, workArea: wa });
+  assert.equal(before.stateOverride, null, 'must stay awake before 10s');
+  const at10s = ctrlNap.update({ nowMs: 11000, isAllIdle: true, petX: 900, petY: 960, petSize: 64, workArea: wa });
+  assert.equal(at10s.stateOverride, 'nap');
+
+  // 2. Random >= 0.5 -> peekaboo (bottom hide) after 10s
+  const ctrlPeek = new IdleBehaviorController({ idleTimeoutMs: 10000, rng: () => 0.55 });
+  ctrlPeek.markActivity(1000);
+  const peekRes = ctrlPeek.update({ nowMs: 11200, isAllIdle: true, petX: 900, petY: 960, petSize: 64, workArea: wa });
+  assert.equal(peekRes.stateOverride, 'peekaboo');
+  assert.equal(peekRes.targetY, wa.height - 64);
+
+  // Wakes up immediately when typing or task starts
+  const woke = ctrlPeek.update({ nowMs: 11300, isAllIdle: true, typingActive: true, petX: 900, petY: 960, petSize: 64, workArea: wa });
+  assert.equal(woke.stateOverride, null);
+  assert.equal(woke.restMode, 'active');
+
+  // 3. Proximity to left or right screen border enters edge_peek immediately
+  const nearRight = ctrlNap.update({ nowMs: 2000, isAllIdle: true, petX: 1845, petY: 700, petSize: 64, workArea: wa });
+  assert.equal(nearRight.stateOverride, 'edge_peek');
+  assert.equal(nearRight.edgeSide, 'right');
+  assert.equal(nearRight.targetX, wa.width - 64);
+
+  const nearLeft = ctrlNap.update({ nowMs: 2000, isAllIdle: true, petX: 12, petY: 700, petSize: 64, workArea: wa });
+  assert.equal(nearLeft.stateOverride, 'edge_peek');
+  assert.equal(nearLeft.edgeSide, 'left');
+  assert.equal(nearLeft.targetX, 0);
+
+  // 4. Compact postures shrink interactive hit-box to reduce screen occupancy
+  const fullRect = getVisibleHitRect({ x: 900, y: 960, size: 64 }, 'idle', null);
+  const peekRect = getVisibleHitRect({ x: 900, y: 976, size: 64 }, 'peekaboo', null);
+  const edgeRect = getVisibleHitRect({ x: 1856, y: 700, size: 64 }, 'edge_peek', 'right');
+  assert.ok(peekRect.h < fullRect.h * 0.55, 'peekaboo hit-box height should be compact');
+  assert.ok(edgeRect.w < fullRect.w * 0.65, 'edge_peek hit-box width should be compact');
+});
+
+test('End-to-end HTTP server + hook-bridge.mjs fast non-blocking PreToolUse roundtrip', async () => {
+  const fs = require('node:fs');
+  const { getBridgeFilePath } = require('../src/main/http-server');
+  const bridgeFile = getBridgeFilePath();
+  const prevBridge = fs.existsSync(bridgeFile) ? fs.readFileSync(bridgeFile, 'utf8') : null;
+
+  const testPort = 47991;
+  const coord = new TaskCoordinator();
+  const server = new LocalHttpServer({ port: testPort, coordinator: coord });
+  await server.start();
+
+  try {
+    // Verify health endpoint
+    const health = await new Promise((resolve, reject) => {
+      http.get(`http://127.0.0.1:${testPort}/health`, (res) => {
+        let b = '';
+        res.on('data', (c) => { b += c; });
+        res.on('end', () => resolve(JSON.parse(b)));
+      }).on('error', reject);
+    });
+    assert.equal(health.ok, true);
+    assert.equal(health.app, 'ag-pixel-pet');
+
+    // Run real hook-bridge.mjs script with PreToolUse update_steps payload
+    const bridgePath = path.resolve(__dirname, '../plugin/scripts/hook-bridge.mjs');
+    const started = Date.now();
+    const out = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [bridgePath], { stdio: ['pipe', 'pipe', 'pipe'] });
+      let stdout = '';
+      child.stdout.on('data', (c) => { stdout += c.toString(); });
+      child.on('error', reject);
+      child.on('close', () => resolve(stdout.trim()));
+      child.stdin.write(JSON.stringify({
+        hookEventName: 'PreToolUse',
+        conversationId: 'e2e-conv',
+        lastUserInput: '端到端验证',
+        toolCall: {
+          name: 'update_steps',
+          args: { steps: [{ title: '检查连接', status: 'in_progress' }] }
+        }
+      }));
+      child.stdin.end();
+    });
+    const elapsedMs = Date.now() - started;
+
+    assert.equal(out, '{"decision":"allow"}');
+    assert.ok(elapsedMs < 1500, `hook-bridge must finish quickly (took ${elapsedMs}ms)`);
+
+    const snap = coord.getSnapshot();
+    assert.equal(snap.topTaskCount, 1);
+    assert.equal(snap.groups[0].pet.steps[0].title, '检查连接');
+  } finally {
+    server.stop();
+    coord.destroy();
+    if (prevBridge !== null) fs.writeFileSync(bridgeFile, prevBridge, 'utf8');
+    else if (fs.existsSync(bridgeFile)) fs.unlinkSync(bridgeFile);
+  }
+});

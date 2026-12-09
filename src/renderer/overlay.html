@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>Ag Pixel Pet Overlay</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      font-family: "Consolas", "Courier New", "Microsoft YaHei UI", monospace;
+    }
+
+    #canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      pointer-events: none;
+    }
+
+    #ui-layer {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    /* Authentic GameBoy / Tamagotchi RPG pixel dialog box */
+    .pixel-bubble {
+      position: absolute;
+      pointer-events: auto;
+      background: var(--ui-bg);
+      color: var(--ui-text);
+      border: 2px solid var(--ui-border);
+      box-shadow:
+        2px 2px 0 var(--ui-border),
+        inset 0 0 0 2px var(--ui-bg-deep);
+      padding: 6px 8px;
+      font-size: 11px;
+      line-height: 1.35;
+      min-width: 152px;
+      max-width: 264px;
+      cursor: pointer;
+      transition: transform 0.12s steps(2);
+    }
+
+    .pixel-bubble.alert-mode {
+      box-shadow:
+        2px 2px 0 var(--ui-alert-bg),
+        inset 0 0 0 2px var(--ui-bg-deep);
+      border-color: var(--ui-alert-bg);
+    }
+
+    .pixel-bubble::after {
+      content: "";
+      position: absolute;
+      bottom: -8px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 0;
+      height: 0;
+      border-left: 6px solid transparent;
+      border-right: 6px solid transparent;
+      border-top: 6px solid var(--ui-border);
+    }
+
+    .pixel-bubble.alert-mode::after {
+      border-top-color: var(--ui-alert-bg);
+    }
+
+    .bubble-header {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-weight: 700;
+    }
+
+    .bubble-tag {
+      display: inline-block;
+      padding: 0 4px;
+      background: var(--ui-badge-bg);
+      color: var(--ui-badge-text);
+      font-size: 10px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    .bubble-tag.sub {
+      background: var(--ui-sub-bg);
+      color: var(--ui-sub-text);
+    }
+
+    .bubble-tag.alert {
+      background: var(--ui-alert-bg);
+      color: var(--ui-alert-text);
+    }
+
+    .bubble-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+    }
+
+    /* Segmented GameBoy LCD progress bar */
+    .pixel-progress {
+      display: flex;
+      gap: 2px;
+      margin-top: 4px;
+      height: 6px;
+      padding: 1px;
+      background: var(--ui-bar-track);
+      border: 1px solid var(--ui-border);
+    }
+
+    .pixel-progress-seg {
+      flex: 1;
+      height: 100%;
+      background: transparent;
+    }
+
+    .pixel-progress-seg.done {
+      background: var(--ui-bar-fill);
+    }
+
+    .pixel-progress-seg.active {
+      background: var(--ui-muted);
+      animation: lcdBlink 0.9s steps(2) infinite;
+    }
+
+    .pixel-progress-seg.failed {
+      background: var(--ui-alert-bg);
+    }
+
+    @keyframes lcdBlink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+
+    /* Expanded Plan Checklist Card */
+    .plan-card {
+      min-width: 224px;
+      max-width: 286px;
+      padding: 8px 9px;
+      cursor: default;
+    }
+
+    .plan-title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding-bottom: 5px;
+      border-bottom: 1px dashed var(--ui-muted);
+      margin-bottom: 5px;
+    }
+
+    .plan-title {
+      font-weight: 700;
+      font-size: 11px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+    }
+
+    .plan-meta {
+      font-size: 10px;
+      color: var(--ui-muted);
+      margin-bottom: 4px;
+      display: flex;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .plan-steps {
+      list-style: none;
+      margin: 4px 0 6px;
+      padding: 0;
+      max-height: 156px;
+      overflow-y: auto;
+    }
+
+    .plan-steps::-webkit-scrollbar {
+      width: 5px;
+    }
+    .plan-steps::-webkit-scrollbar-thumb {
+      background: var(--ui-muted);
+    }
+
+    .plan-step {
+      display: flex;
+      align-items: flex-start;
+      gap: 5px;
+      padding: 2px 0;
+      font-size: 11px;
+      line-height: 1.3;
+    }
+
+    .plan-step.done {
+      color: var(--ui-muted);
+    }
+
+    .plan-step.in_progress {
+      font-weight: 700;
+    }
+
+    .plan-step.failed {
+      color: var(--ui-alert-bg);
+      font-weight: 700;
+    }
+
+    .step-mark {
+      flex-shrink: 0;
+      font-weight: 700;
+      width: 14px;
+      text-align: center;
+    }
+
+    .plan-bg-row {
+      font-size: 10px;
+      color: var(--ui-muted);
+      border-top: 1px dashed var(--ui-muted);
+      padding-top: 4px;
+      margin-top: 4px;
+    }
+
+    .plan-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-top: 6px;
+      padding-top: 5px;
+      border-top: 1px solid var(--ui-border);
+    }
+
+    .pixel-btn {
+      background: var(--ui-badge-bg);
+      color: var(--ui-badge-text);
+      border: 1px solid var(--ui-border);
+      font-family: inherit;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 3px 7px;
+      cursor: pointer;
+    }
+
+    .pixel-btn:hover {
+      opacity: 0.85;
+    }
+
+    .pixel-btn.ghost {
+      background: transparent;
+      color: var(--ui-text);
+    }
+
+    /* Overflow +N drawer */
+    .overflow-drawer {
+      position: absolute;
+      pointer-events: auto;
+      background: var(--ui-bg);
+      color: var(--ui-text);
+      border: 2px solid var(--ui-border);
+      box-shadow: 3px 3px 0 var(--ui-border);
+      padding: 7px 9px;
+      min-width: 210px;
+      max-width: 260px;
+      font-size: 11px;
+    }
+
+    .overflow-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 3px 0;
+      border-bottom: 1px dashed var(--ui-muted);
+      cursor: pointer;
+    }
+
+    .overflow-item:last-child {
+      border-bottom: none;
+    }
+
+    .overflow-item:hover {
+      font-weight: 700;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+  <div id="ui-layer"></div>
+
+  <script src="../shared/palettes.js"></script>
+  <script src="./sprites.js"></script>
+  <script src="./sfx.js"></script>
+  <script src="./formation.js"></script>
+  <script src="./anti-disturb.js"></script>
+  <script src="./idle-behavior.js"></script>
+  <script src="./overlay.js"></script>
+</body>
+</html>

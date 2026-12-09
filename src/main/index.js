@@ -1,0 +1,581 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const {
+  app,
+  BrowserWindow,
+  Tray,
+  Menu,
+  globalShortcut,
+  ipcMain,
+  screen,
+  nativeImage
+} = require('electron');
+
+const { DEFAULT_SETTINGS, DEFAULT_PORT, FORMATIONS, ANTI_DISTURB_MODES } = require('../shared/protocol');
+const { PALETTES } = require('../shared/palettes');
+const { TaskCoordinator } = require('./coordinator');
+const { LocalHttpServer, getBridgeDir } = require('./http-server');
+const { WinSensorBridge } = require('./sensor-bridge');
+
+const SETTINGS_PATH = path.join(getBridgeDir(), 'settings.json');
+const HOTKEY = 'Super+Alt+T';
+
+let overlayWin = null;
+let simulatorWin = null;
+let tray = null;
+let coordinator = null;
+let httpServer = null;
+let sensor = null;
+let settings = { ...DEFAULT_SETTINGS };
+let freePositions = {};
+let hitRects = []; // [{ x, y, w, h }] in overlay local DIP coords
+let ignoringMouse = true;
+let simTypingOverride = { active: false, rate: 0 };
+let cursorPollTimer = null;
+let isQuitting = false;
+
+function loadSettings() {
+  try {
+    if (fs.existsSync(SETTINGS_PATH)) {
+      const data = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf8'));
+      settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
+      freePositions = data.freePositions || {};
+    }
+  } catch {
+    settings = { ...DEFAULT_SETTINGS };
+    freePositions = {};
+  }
+}
+
+function saveSettings() {
+  try {
+    fs.mkdirSync(getBridgeDir(), { recursive: true });
+    fs.writeFileSync(
+      SETTINGS_PATH,
+      JSON.stringify({ settings, freePositions }, null, 2),
+      'utf8'
+    );
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Create a crisp 16x16 retro GameBoy pixel Tamagotchi icon for the Windows System Tray.
+ */
+function buildTrayIcon() {
+  const size = 16;
+  const buf = Buffer.alloc(size * size * 4);
+  const art = [
+    '................',
+    '....11....11....',
+    '...1331..1331...',
+    '...1331..1331...',
+    '..113311113311..',
+    '.13333333333331.',
+    '.13433333333321.',
+    '1333113333113321',
+    '1333113333113321',
+    '1333333333333321',
+    '.13331311313321.',
+    '.13333111133321.',
+    '..133333333321..',
+    '...1122222211...',
+    '...111....111...',
+    '................'
+  ];
+  const colors = {
+    '1': [15, 56, 15, 255],
+    '2': [48, 98, 48, 255],
+    '3': [139, 172, 15, 255],
+    '4': [200, 223, 106, 255]
+  };
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const ch = art[y][x];
+      const rgba = colors[ch] || [0, 0, 0, 0];
+      const off = (y * size + x) * 4;
+      buf[off] = rgba[0];
+      buf[off + 1] = rgba[1];
+      buf[off + 2] = rgba[2];
+      buf[off + 3] = rgba[3];
+    }
+  }
+  return nativeImage.createFromBuffer(buf, { width: size, height: size });
+}
+
+function getWorkArea() {
+  const display = screen.getPrimaryDisplay();
+  return display.workArea;
+}
+
+function broadcast(channel, payload) {
+  if (overlayWin && !overlayWin.isDestroyed()) {
+    overlayWin.webContents.send(channel, payload);
+  }
+  if (simulatorWin && !simulatorWin.isDestroyed()) {
+    simulatorWin.webContents.send(channel, payload);
+  }
+}
+
+function syncOverlayBounds() {
+  if (!overlayWin || overlayWin.isDestroyed()) return;
+  const wa = getWorkArea();
+  overlayWin.setBounds({ x: wa.x, y: wa.y, width: wa.width, height: wa.height });
+  overlayWin.webContents.send('display:work-area', { width: wa.width, height: wa.height });
+}
+
+function createOverlayWindow() {
+  const wa = getWorkArea();
+  overlayWin = new BrowserWindow({
+    x: wa.x,
+    y: wa.y,
+    width: wa.width,
+    height: wa.height,
+    title: 'Ag Pixel Pet Overlay',
+    transparent: true,
+    frame: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    hasShadow: false,
+    focusable: false,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false
+    }
+  });
+
+  overlayWin.setAlwaysOnTop(true, 'screen-saver');
+  overlayWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: false });
+  overlayWin.setIgnoreMouseEvents(true);
+  ignoringMouse = true;
+
+  overlayWin.loadFile(path.join(__dirname, '../renderer/overlay.html'));
+  overlayWin.once('ready-to-show', () => {
+    if (settings.visible) {
+      overlayWin.showInactive();
+    }
+    overlayWin.webContents.send('display:work-area', { width: wa.width, height: wa.height });
+    overlayWin.webContents.send('settings:updated', { settings, freePositions });
+    overlayWin.webContents.send('state:snapshot', coordinator.getSnapshot());
+  });
+
+  overlayWin.on('closed', () => {
+    overlayWin = null;
+  });
+}
+
+function openSimulatorWindow() {
+  if (simulatorWin && !simulatorWin.isDestroyed()) {
+    if (simulatorWin.isMinimized()) simulatorWin.restore();
+    simulatorWin.show();
+    simulatorWin.focus();
+    return;
+  }
+
+  simulatorWin = new BrowserWindow({
+    width: 440,
+    height: 700,
+    minWidth: 380,
+    minHeight: 560,
+    title: 'Ag Pixel Pet — 设置与调试模拟器',
+    autoHideMenuBar: true,
+    backgroundColor: '#181c22',
+    icon: buildTrayIcon(),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+
+  simulatorWin.loadFile(path.join(__dirname, '../renderer/simulator.html'));
+  simulatorWin.on('closed', () => {
+    simulatorWin = null;
+  });
+}
+
+function applySettingsPatch(patch) {
+  if (!patch || typeof patch !== 'object') return settings;
+  const prevTyping = settings.typingSensor;
+  const prevVisible = settings.visible;
+  settings = { ...settings, ...patch };
+  saveSettings();
+
+  if (sensor && settings.typingSensor !== prevTyping) {
+    sensor.setTypingEnabled(settings.typingSensor);
+  }
+  if (overlayWin && !overlayWin.isDestroyed() && settings.visible !== prevVisible) {
+    if (settings.visible) overlayWin.showInactive();
+    else overlayWin.hide();
+  }
+
+  broadcast('settings:updated', { settings, freePositions });
+  rebuildTrayMenu();
+  return settings;
+}
+
+function toggleVisibility() {
+  applySettingsPatch({ visible: !settings.visible });
+}
+
+function buildContextMenuTemplate() {
+  return [
+    {
+      label: settings.visible ? '隐藏桌宠 (Win+Alt+T)' : '显示桌宠 (Win+Alt+T)',
+      click: () => toggleVisibility()
+    },
+    {
+      label: '打开设置与调试模拟器',
+      click: () => openSimulatorWindow()
+    },
+    { type: 'separator' },
+    {
+      label: '排队编队模式',
+      submenu: [
+        {
+          label: '底部任务栏横排',
+          type: 'radio',
+          checked: settings.formation === FORMATIONS.BOTTOM_LINEUP,
+          click: () => applySettingsPatch({ formation: FORMATIONS.BOTTOM_LINEUP })
+        },
+        {
+          label: '右侧贴边纵队',
+          type: 'radio',
+          checked: settings.formation === FORMATIONS.RIGHT_STACK,
+          click: () => applySettingsPatch({ formation: FORMATIONS.RIGHT_STACK })
+        },
+        {
+          label: '自由散落模式',
+          type: 'radio',
+          checked: settings.formation === FORMATIONS.FREE_SCATTER,
+          click: () => applySettingsPatch({ formation: FORMATIONS.FREE_SCATTER })
+        }
+      ]
+    },
+    {
+      label: '空闲防干扰模式',
+      submenu: [
+        {
+          label: '智能混合（划过穿透 + 停留让路）',
+          type: 'radio',
+          checked: settings.antiDisturb === ANTI_DISTURB_MODES.HYBRID,
+          click: () => applySettingsPatch({ antiDisturb: ANTI_DISTURB_MODES.HYBRID })
+        },
+        {
+          label: '纯灵动闪避',
+          type: 'radio',
+          checked: settings.antiDisturb === ANTI_DISTURB_MODES.DODGE,
+          click: () => applySettingsPatch({ antiDisturb: ANTI_DISTURB_MODES.DODGE })
+        },
+        {
+          label: '纯原地半透明穿透',
+          type: 'radio',
+          checked: settings.antiDisturb === ANTI_DISTURB_MODES.GHOST,
+          click: () => applySettingsPatch({ antiDisturb: ANTI_DISTURB_MODES.GHOST })
+        },
+        {
+          label: '关闭防干扰',
+          type: 'radio',
+          checked: settings.antiDisturb === ANTI_DISTURB_MODES.OFF,
+          click: () => applySettingsPatch({ antiDisturb: ANTI_DISTURB_MODES.OFF })
+        }
+      ]
+    },
+    {
+      label: '复古像素色板',
+      submenu: Object.values(PALETTES).map((pal) => ({
+        label: pal.name,
+        type: 'radio',
+        checked: settings.palette === pal.id,
+        click: () => applySettingsPatch({ palette: pal.id })
+      }))
+    },
+    {
+      label: '像素缩放',
+      submenu: [
+        { label: '2x 标准 (64px)', type: 'radio', checked: settings.scale === 2, click: () => applySettingsPatch({ scale: 2 }) },
+        { label: '3x 大号 (96px)', type: 'radio', checked: settings.scale === 3, click: () => applySettingsPatch({ scale: 3 }) }
+      ]
+    },
+    { type: 'separator' },
+    {
+      label: '输入聆听（零键录节拍检测）',
+      type: 'checkbox',
+      checked: settings.typingSensor,
+      click: (item) => applySettingsPatch({ typingSensor: item.checked })
+    },
+    {
+      label: '8-bit 复古提示音',
+      type: 'checkbox',
+      checked: settings.soundEnabled,
+      click: (item) => applySettingsPatch({ soundEnabled: item.checked })
+    },
+    { type: 'separator' },
+    {
+      label: '退出 Ag Pixel Pet',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      }
+    }
+  ];
+}
+
+function rebuildTrayMenu() {
+  if (!tray) return;
+  tray.setContextMenu(Menu.buildFromTemplate(buildContextMenuTemplate()));
+}
+
+function createTray() {
+  tray = new Tray(buildTrayIcon());
+  tray.setToolTip('Ag Pixel Pet — Antigravity 复古像素桌宠 (Win+Alt+T)');
+  rebuildTrayMenu();
+  tray.on('double-click', () => openSimulatorWindow());
+}
+
+/**
+ * 30Hz cursor + Win32 telemetry loop in Main:
+ * - Reads exact Electron DIP cursor coordinates relative to overlay workArea
+ * - Dynamically toggles OS-level click-through (`setIgnoreMouseEvents`) based on hitRects
+ * - Auto-hides smoothly during fullscreen games / videos
+ */
+function startTelemetryLoop() {
+  let hiddenByFullscreen = false;
+
+  cursorPollTimer = setInterval(() => {
+    if (!overlayWin || overlayWin.isDestroyed()) return;
+
+    const wa = getWorkArea();
+    const pt = screen.getCursorScreenPoint();
+    const localX = pt.x - wa.x;
+    const localY = pt.y - wa.y;
+
+    const rawSensor = sensor ? sensor.state : {
+      altHeld: false,
+      fgAntigravity: false,
+      typingActive: false,
+      typingRate: 0,
+      fullscreen: false
+    };
+
+    // Fullscreen auto-hide
+    if (settings.visible) {
+      if (rawSensor.fullscreen && !hiddenByFullscreen) {
+        hiddenByFullscreen = true;
+        overlayWin.hide();
+      } else if (!rawSensor.fullscreen && hiddenByFullscreen) {
+        hiddenByFullscreen = false;
+        overlayWin.showInactive();
+      }
+    }
+
+    // Dynamic OS click-through hit test
+    let overInteractive = false;
+    for (let i = 0; i < hitRects.length; i++) {
+      const r = hitRects[i];
+      if (localX >= r.x && localX <= r.x + r.w && localY >= r.y && localY <= r.y + r.h) {
+        overInteractive = true;
+        break;
+      }
+    }
+
+    const wantIgnore = !overInteractive;
+    if (wantIgnore !== ignoringMouse) {
+      ignoringMouse = wantIgnore;
+      overlayWin.setIgnoreMouseEvents(ignoringMouse);
+    }
+
+    const typingActive = simTypingOverride.active || (settings.typingSensor && rawSensor.typingActive);
+    const typingRate = simTypingOverride.active ? simTypingOverride.rate : rawSensor.typingRate;
+
+    overlayWin.webContents.send('sensor:telemetry', {
+      cursor: { x: localX, y: localY },
+      altHeld: rawSensor.altHeld,
+      fgAntigravity: rawSensor.fgAntigravity,
+      typingActive,
+      typingRate,
+      fullscreen: rawSensor.fullscreen
+    });
+  }, 33);
+}
+
+async function handleControlRequest(body) {
+  const action = String(body.action || '').trim();
+  const val = body.value;
+  switch (action) {
+    case 'show':
+      applySettingsPatch({ visible: true });
+      return { visible: true };
+    case 'hide':
+      applySettingsPatch({ visible: false });
+      return { visible: false };
+    case 'toggle':
+      toggleVisibility();
+      return { visible: settings.visible };
+    case 'open-simulator':
+      openSimulatorWindow();
+      return { opened: true };
+    case 'palette':
+      if (PALETTES[val]) applySettingsPatch({ palette: val });
+      return { palette: settings.palette };
+    case 'formation':
+      if (Object.values(FORMATIONS).includes(val)) applySettingsPatch({ formation: val });
+      return { formation: settings.formation };
+    case 'antiDisturb':
+      if (Object.values(ANTI_DISTURB_MODES).includes(val)) applySettingsPatch({ antiDisturb: val });
+      return { antiDisturb: settings.antiDisturb };
+    case 'scale':
+      if (Number(val) === 2 || Number(val) === 3) applySettingsPatch({ scale: Number(val) });
+      return { scale: settings.scale };
+    case 'sound':
+      applySettingsPatch({ soundEnabled: val === true || val === 'true' });
+      return { soundEnabled: settings.soundEnabled };
+    case 'typingSensor':
+      applySettingsPatch({ typingSensor: val === true || val === 'true' });
+      return { typingSensor: settings.typingSensor };
+    case 'focus':
+      if (sensor) sensor.focusAntigravity();
+      return { focused: true };
+    case 'idleMode':
+      broadcast('pet:cue', { type: 'sim_idle', mode: String(val || 'wake') });
+      return { idleMode: String(val || 'wake') };
+    case 'quit':
+      isQuitting = true;
+      setTimeout(() => app.quit(), 60);
+      return { quitting: true };
+    default:
+      return { ignored: true };
+  }
+}
+
+function registerIpc() {
+  ipcMain.on('overlay:hit-rects', (_e, rects) => {
+    hitRects = Array.isArray(rects) ? rects : [];
+  });
+
+  ipcMain.on('pet:focus-antigravity', () => {
+    if (sensor) sensor.focusAntigravity();
+  });
+
+  ipcMain.on('pet:context-menu', () => {
+    const menu = Menu.buildFromTemplate(buildContextMenuTemplate());
+    menu.popup({ window: overlayWin || undefined });
+  });
+
+  ipcMain.on('app:open-simulator', () => openSimulatorWindow());
+
+  ipcMain.on('pet:save-pos', (_e, data) => {
+    if (data && data.groupId && data.pos) {
+      freePositions[data.groupId] = { x: Math.round(data.pos.x), y: Math.round(data.pos.y) };
+      saveSettings();
+    }
+  });
+
+  ipcMain.handle('app:get-state', () => ({
+    snapshot: coordinator.getSnapshot(),
+    settings,
+    freePositions,
+    workArea: getWorkArea(),
+    port: DEFAULT_PORT
+  }));
+
+  ipcMain.handle('settings:update', (_e, patch) => applySettingsPatch(patch));
+
+  ipcMain.handle('sim:event', (_e, payload) => {
+    coordinator.handleEvent(payload);
+    return coordinator.getSnapshot();
+  });
+
+  ipcMain.handle('sim:typing', (_e, data) => {
+    simTypingOverride = {
+      active: Boolean(data && data.active),
+      rate: Number(data && data.rate) || 4.0
+    };
+    return simTypingOverride;
+  });
+
+  ipcMain.handle('sim:idle-mode', (_e, mode) => {
+    broadcast('pet:cue', { type: 'sim_idle', mode: String(mode || 'wake') });
+    return { mode };
+  });
+
+  ipcMain.handle('app:control', (_e, data) => handleControlRequest(data || {}));
+}
+
+// Single-instance guard
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', (_e, argv) => {
+    if (argv.includes('--open-simulator')) {
+      openSimulatorWindow();
+    } else if (!settings.visible) {
+      applySettingsPatch({ visible: true });
+    }
+  });
+
+  app.whenReady().then(async () => {
+    loadSettings();
+
+    coordinator = new TaskCoordinator();
+    coordinator.on('change', (snap) => broadcast('state:snapshot', snap));
+    coordinator.on('cue', (cue) => broadcast('pet:cue', cue));
+
+    sensor = new WinSensorBridge();
+    sensor.start(settings.typingSensor);
+
+    httpServer = new LocalHttpServer({
+      port: DEFAULT_PORT,
+      coordinator,
+      onControl: handleControlRequest,
+      getSettings: () => settings
+    });
+    try {
+      await httpServer.start();
+    } catch (err) {
+      console.error('[ag-pixel-pet] HTTP server failed:', err.message);
+    }
+
+    registerIpc();
+    createTray();
+    createOverlayWindow();
+    startTelemetryLoop();
+
+    try {
+      globalShortcut.register(HOTKEY, () => toggleVisibility());
+    } catch {
+      // hotkey already registered elsewhere
+    }
+
+    screen.on('display-metrics-changed', () => syncOverlayBounds());
+    screen.on('display-added', () => syncOverlayBounds());
+    screen.on('display-removed', () => syncOverlayBounds());
+
+    if (process.argv.includes('--open-simulator')) {
+      openSimulatorWindow();
+    }
+  });
+
+  app.on('window-all-closed', (e) => {
+    if (!isQuitting) e.preventDefault();
+  });
+
+  app.on('will-quit', () => {
+    globalShortcut.unregisterAll();
+    if (cursorPollTimer) clearInterval(cursorPollTimer);
+    if (sensor) sensor.stop();
+    if (httpServer) httpServer.stop();
+    if (coordinator) coordinator.destroy();
+  });
+}

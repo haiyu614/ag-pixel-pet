@@ -1,0 +1,30 @@
+{
+  "name": "ag-pixel-pet",
+  "version": "1.0.0",
+  "description": "Retro Tamagotchi / GameBoy pixel desktop pet for Google Antigravity with multi-task splitting, subagent grouping, live Plan progress dialogs, and smart idle anti-disturbance.",
+  "main": "src/main/index.js",
+  "scripts": {
+    "build:sensor": "powershell -NoProfile -ExecutionPolicy Bypass -File native/build-sensor.ps1",
+    "start": "electron .",
+    "dev": "electron . --open-simulator",
+    "test": "node --test tests/*.test.js",
+    "install:plugin": "node scripts/install-plugin.mjs"
+  },
+  "keywords": [
+    "antigravity",
+    "desktop-pet",
+    "pixel-art",
+    "tamagotchi",
+    "electron"
+  ],
+  "author": "haiyu614",
+  "homepage": "https://github.com/haiyu614/ag-pixel-pet",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/haiyu614/ag-pixel-pet.git"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^35.1.5"
+  }
+}

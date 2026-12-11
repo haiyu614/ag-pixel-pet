@@ -11,6 +11,7 @@ const { LocalHttpServer } = require('../src/main/http-server');
 const { computeFormationTargets } = require('../src/renderer/formation');
 const { AntiDisturbController } = require('../src/renderer/anti-disturb');
 const { IdleBehaviorController, getVisibleHitRect } = require('../src/renderer/idle-behavior');
+const { DecisionChaseController } = require('../src/renderer/decision-chase');
 const { getPalette, getTaskPalette, TASK_TINTS } = require('../src/shared/palettes');
 const { buildSpriteBuffer, GRID } = require('../src/renderer/sprites');
 
@@ -217,10 +218,12 @@ test('AntiDisturbController hybrid mode: fast pass ghosts, linger dodges, Alt pi
   assert.equal(rPin.clickThrough, false);
 });
 
-test('buildSpriteBuffer produces valid 32x32 buffers for every animation state', () => {
-  const states = ['idle', 'nap', 'peekaboo', 'listening', 'thinking', 'reading', 'dancing', 'running', 'alert', 'celebrate', 'dodge', 'edge_peek'];
+test('buildSpriteBuffer produces valid and distinct 32x32 buffers for every animation state', () => {
+  const states = ['idle', 'nap', 'peekaboo', 'listening', 'thinking', 'reading', 'dancing', 'running', 'chase', 'needs_input', 'error', 'canceled', 'celebrate', 'dodge', 'edge_peek'];
+  const buffers = {};
   for (const st of states) {
     const buf = buildSpriteBuffer({ state: st, frame: 2, isSubagent: st === 'running', edgeSide: st === 'edge_peek' ? 'right' : null });
+    buffers[st] = buf;
     assert.equal(buf.length, GRID * GRID);
     let filled = 0;
     let outline = 0;
@@ -231,6 +234,118 @@ test('buildSpriteBuffer produces valid 32x32 buffers for every animation state',
     assert.ok(filled > 40, `state ${st} should render visible pixels`);
     assert.ok(outline > 15, `state ${st} should have crisp pixel outline`);
   }
+
+  // Verify error, needs_input, celebrate, and canceled are visually very distinct
+  const diffPixels = (a, b) => {
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) diff++;
+    return diff;
+  };
+  assert.ok(diffPixels(buffers.error, buffers.needs_input) > 40, 'error and needs_input must look clearly different');
+  assert.ok(diffPixels(buffers.error, buffers.celebrate) > 40, 'error and celebrate must look clearly different');
+  assert.ok(diffPixels(buffers.needs_input, buffers.celebrate) > 40, 'needs_input and celebrate must look clearly different');
+  assert.ok(diffPixels(buffers.canceled, buffers.celebrate) > 30, 'canceled and celebrate must look clearly different');
+});
+
+test('TaskCoordinator cleanly distinguishes error, needs_input, canceled, and celebrate outcomes', () => {
+  const coord = new TaskCoordinator();
+  try {
+    // 1. ask_question -> needs_input with timestamp
+    coord.handleEvent({
+      hookEventName: 'PreToolUse',
+      conversationId: 'c-decision',
+      toolCall: { name: 'ask_question', args: { questions: [{ question: '选A还是B?' }] } }
+    });
+    let snap = coord.getSnapshot();
+    const pDec = snap.groups.find((g) => g.id === 'c-decision').pet;
+    assert.equal(pDec.state, 'needs_input');
+    assert.equal(pDec.needsInput, true);
+    assert.ok(pDec.needsInputAt > 0);
+
+    // 2. Artifact RequestFeedback -> Stop transitions into needs_input instead of celebrate
+    coord.handleEvent({
+      hookEventName: 'PreToolUse',
+      conversationId: 'c-plan',
+      toolCall: { name: 'write_file', args: { Path: 'plan.md', ArtifactMetadata: { RequestFeedback: true } } }
+    });
+    coord.handleEvent({
+      hookEventName: 'Stop',
+      conversationId: 'c-plan',
+      terminationReason: 'NO_TOOL_CALL'
+    });
+    snap = coord.getSnapshot();
+    assert.equal(snap.groups.find((g) => g.id === 'c-plan').pet.state, 'needs_input');
+
+    // 3. MAX_INVOCATIONS Stop -> error (not celebrate!)
+    coord.handleEvent({ hookEventName: 'PreInvocation', conversationId: 'c-err' });
+    coord.handleEvent({ hookEventName: 'Stop', conversationId: 'c-err', terminationReason: 'MAX_INVOCATIONS' });
+    snap = coord.getSnapshot();
+    assert.equal(snap.groups.find((g) => g.id === 'c-err').pet.state, 'error');
+
+    // 4. USER_CANCELED Stop -> canceled (not celebrate!)
+    coord.handleEvent({ hookEventName: 'PreInvocation', conversationId: 'c-cancel' });
+    coord.handleEvent({ hookEventName: 'Stop', conversationId: 'c-cancel', terminationReason: 'USER_CANCELED' });
+    snap = coord.getSnapshot();
+    assert.equal(snap.groups.find((g) => g.id === 'c-cancel').pet.state, 'canceled');
+
+    // 5. Normal Stop -> celebrate
+    coord.handleEvent({ hookEventName: 'PreInvocation', conversationId: 'c-done' });
+    coord.handleEvent({ hookEventName: 'Stop', conversationId: 'c-done', terminationReason: 'NO_TOOL_CALL' });
+    snap = coord.getSnapshot();
+    assert.equal(snap.groups.find((g) => g.id === 'c-done').pet.state, 'celebrate');
+  } finally {
+    coord.destroy();
+  }
+});
+
+test('DecisionChaseController chases cursor, waves on arrival, re-chases when moved away, and settles after 10s', () => {
+  const chase = new DecisionChaseController({ durationMs: 10000 });
+  const wa = { width: 1920, height: 1040 };
+  let x = 1600;
+  let y = 900;
+
+  // 1. Starts chasing toward distant cursor at (500, 400)
+  const r1 = chase.update({
+    petId: 't1', isNeedsInput: true, triggerToken: 100, nowMs: 1000, dt: 0.1,
+    petX: x, petY: y, petSize: 64, cursor: { x: 500, y: 400 }, workArea: wa
+  });
+  assert.equal(r1.active, true);
+  assert.equal(r1.phase, 'chasing');
+  assert.equal(r1.stateOverride, 'chase');
+  assert.ok(r1.x < x && r1.y < y, 'pet must move closer to cursor');
+  assert.equal(r1.facing, -1, 'pet should face left toward cursor');
+
+  // 2. Simulate running until arrival beside cursor
+  let cur = r1;
+  let t = 1100;
+  for (let i = 0; i < 60 && cur.phase === 'chasing'; i++) {
+    t += 100;
+    cur = chase.update({
+      petId: 't1', isNeedsInput: true, triggerToken: 100, nowMs: t, dt: 0.1,
+      petX: cur.x, petY: cur.y, petSize: 64, cursor: { x: 500, y: 400 }, workArea: wa
+    });
+  }
+  assert.equal(cur.phase, 'arrived');
+  assert.equal(cur.stateOverride, 'needs_input');
+  const distToCursor = Math.hypot((cur.x + 32) - 500, (cur.y + 32) - 400);
+  assert.ok(distToCursor >= 45 && distToCursor <= 85, `pet should stop at polite distance beside cursor (got ${distToCursor})`);
+
+  // 3. User moves cursor far away within 10s window -> pet resumes chasing!
+  const rRechase = chase.update({
+    petId: 't1', isNeedsInput: true, triggerToken: 100, nowMs: t + 200, dt: 0.1,
+    petX: cur.x, petY: cur.y, petSize: 64, cursor: { x: 1400, y: 300 }, workArea: wa
+  });
+  assert.equal(rRechase.active, true);
+  assert.equal(rRechase.phase, 'chasing');
+  assert.equal(rRechase.stateOverride, 'chase');
+
+  // 4. After 10,000ms elapsed -> politely settles back to queue!
+  const rDone = chase.update({
+    petId: 't1', isNeedsInput: true, triggerToken: 100, nowMs: 11050, dt: 0.1,
+    petX: rRechase.x, petY: rRechase.y, petSize: 64, cursor: { x: 1400, y: 300 }, workArea: wa
+  });
+  assert.equal(rDone.active, false);
+  assert.equal(rDone.phase, 'settled');
 });
 
 test('IdleBehaviorController enters nap or peekaboo randomly after 10s idle and snaps to edge_peek near monitor borders', () => {

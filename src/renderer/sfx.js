@@ -72,6 +72,18 @@ class RetroSfx {
     this.playTone(440.0, 0.00, 0.09, 'square', 0.05);
     this.playTone(349.23, 0.11, 0.11, 'square', 0.05);
   }
+
+  error() {
+    // Low descending retro "wah-wah" error tone
+    this.playTone(329.63, 0.00, 0.10, 'sawtooth', 0.05);
+    this.playTone(220.00, 0.11, 0.18, 'sawtooth', 0.05);
+  }
+
+  needsInput() {
+    // Friendly upward 8-bit "ding-dong" beckoning chime
+    this.playTone(587.33, 0.00, 0.075, 'square', 0.045);
+    this.playTone(880.00, 0.085, 0.12, 'square', 0.045);
+  }
 }
 
 if (typeof module !== 'undefined' && module.exports) {

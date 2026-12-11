@@ -139,7 +139,7 @@ function computeFormationTargets(params) {
 
       const groupLeft = clamp(cursorRight - totalGroupW, 12, Math.max(12, workArea.width - totalGroupW - 12));
       const mainX = groupLeft;
-      const isAlert = group.pet.state === 'alert';
+      const isAlert = group.pet.state === 'error' || group.pet.state === 'needs_input' || group.pet.state === 'alert';
       const mainY = baseY - (isAlert ? alertStep : 0);
 
       targets[group.pet.id] = {
@@ -166,7 +166,7 @@ function computeFormationTargets(params) {
           };
           continue;
         }
-        const subAlert = sub.state === 'alert';
+        const subAlert = sub.state === 'error' || sub.state === 'needs_input' || sub.state === 'alert';
         const sx = mainX + mainSize + subGap + qIdx * (subSize + subGap);
         const sy = (baseY + mainSize - subSize) - (subAlert ? Math.round(alertStep * 0.85) : 0);
         qIdx++;
@@ -230,7 +230,7 @@ function computeFormationTargets(params) {
       }
 
       const mainY = clamp(cursorBottom - mainSize, 20, Math.max(20, workArea.height - mainSize - 10));
-      const isAlert = group.pet.state === 'alert';
+      const isAlert = group.pet.state === 'error' || group.pet.state === 'needs_input' || group.pet.state === 'alert';
       const mainX = baseX - (isAlert ? alertStep : 0);
 
       targets[group.pet.id] = {
@@ -258,7 +258,7 @@ function computeFormationTargets(params) {
           };
           continue;
         }
-        const subAlert = sub.state === 'alert';
+        const subAlert = sub.state === 'error' || sub.state === 'needs_input' || sub.state === 'alert';
         const sx = baseX - (qIdx + 1) * (subSize + subGap) - (subAlert ? Math.round(alertStep * 0.6) : 0);
         const sy = mainY + mainSize - subSize;
         qIdx++;

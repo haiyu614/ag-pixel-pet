@@ -196,6 +196,20 @@ function drawArms(buf, ox, oy, mode, frame) {
     const lift = frame % 2 === 0 ? 0 : -1;
     drawRect(buf, 5 + ox, 12 + oy + lift, 2, 4, 3);
     drawRect(buf, 25 + ox, 12 + oy + lift, 2, 4, 3);
+  } else if (mode === 'wave_one') {
+    // Polite decision-needed beckoning: left paw raised high waving, right paw at side
+    const waveX = frame % 2 === 0 ? 4 : 6;
+    drawRect(buf, waveX + ox, 10 + oy, 2, 5, 3);
+    drawRect(buf, 24 + ox, 17 + oy, 2, 3, 3);
+  } else if (mode === 'goodbye') {
+    // Gentle low wave for user-canceled task
+    const lift = frame % 2 === 0 ? 0 : -1;
+    drawRect(buf, 6 + ox, 17 + oy, 2, 3, 3);
+    drawRect(buf, 24 + ox, 14 + oy + lift, 2, 4, 3);
+  } else if (mode === 'slump') {
+    // Drooped slumped arms for failure / error
+    drawRect(buf, 6 + ox, 19 + oy, 2, 3, 2);
+    drawRect(buf, 24 + ox, 19 + oy, 2, 3, 2);
   } else if (mode === 'listen') {
     // Left paw cupped up near ear
     drawRect(buf, 5 + ox, 12 + oy, 3, 3, 3);
@@ -239,6 +253,48 @@ function drawFace(buf, ox, oy, expr, lookDir) {
     drawRect(buf, 15 + ox, 19 + oy, 2, 1, 4);
     setPx(buf, 10 + ox, 17 + oy, 4);
     setPx(buf, 21 + ox, 17 + oy, 4);
+    return;
+  }
+
+  if (expr === 'dizzy_x') {
+    // Classic X X knocked-out eyes + wavy frown for task error / failure
+    setPx(buf, 11 + ox, 15 + oy, 1); setPx(buf, 13 + ox, 15 + oy, 1);
+    setPx(buf, 12 + ox, 16 + oy, 1);
+    setPx(buf, 11 + ox, 17 + oy, 1); setPx(buf, 13 + ox, 17 + oy, 1);
+
+    setPx(buf, 18 + ox, 15 + oy, 1); setPx(buf, 20 + ox, 15 + oy, 1);
+    setPx(buf, 19 + ox, 16 + oy, 1);
+    setPx(buf, 18 + ox, 17 + oy, 1); setPx(buf, 20 + ox, 17 + oy, 1);
+
+    // Wavy sad frown
+    setPx(buf, 14 + ox, 20 + oy, 1);
+    setPx(buf, 15 + ox, 19 + oy, 1);
+    setPx(buf, 16 + ox, 19 + oy, 1);
+    setPx(buf, 17 + ox, 20 + oy, 1);
+    return;
+  }
+
+  if (expr === 'eager') {
+    // Bright sparkling expectant eyes + cute calling-out smile for needs_input
+    drawRect(buf, 11 + ox + lx, 14 + oy, 3, 3, 1);
+    setPx(buf, 11 + ox + lx, 14 + oy, 4);
+    setPx(buf, 13 + ox + lx, 16 + oy, 4);
+    drawRect(buf, 18 + ox + lx, 14 + oy, 3, 3, 1);
+    setPx(buf, 18 + ox + lx, 14 + oy, 4);
+    setPx(buf, 20 + ox + lx, 16 + oy, 4);
+    // Cute calling 'o' mouth + rosy cheeks
+    drawRect(buf, 15 + ox, 18 + oy, 2, 2, 1);
+    setPx(buf, 10 + ox, 17 + oy, 4);
+    setPx(buf, 21 + ox, 17 + oy, 4);
+    return;
+  }
+
+  if (expr === 'sigh') {
+    // Calm half-closed eyes + gentle sigh mouth for canceled task
+    drawRect(buf, 11 + ox, 16 + oy, 3, 1, 1);
+    drawRect(buf, 18 + ox, 16 + oy, 3, 1, 1);
+    setPx(buf, 15 + ox, 19 + oy, 1);
+    setPx(buf, 16 + ox, 19 + oy, 1);
     return;
   }
 
@@ -361,23 +417,63 @@ function drawProps(buf, state, frame, isError) {
       '.1.',
       '111'
     ], { '1': 2 });
-  } else if (state === 'alert') {
-    // Flashing pixel '!' badge in brick-red alert tone
-    const c = frame % 2 === 0 ? 6 : 1;
-    drawPattern(buf, 14, 0, [
-      '1111',
-      '1cc1',
-      '1cc1',
-      '1cc1',
-      '1111',
-      '1cc1',
-      '1111'
-    ], { '1': 1, 'c': c });
-    if (isError && frame % 2 === 1) {
-      // Extra little dizzy stars
-      setPx(buf, 6, 4, 6);
-      setPx(buf, 25, 4, 6);
+  } else if (state === 'error' || (state === 'alert' && isError)) {
+    // Orbiting retro brick-red dizzy stars + pixel sweat drop + red X badge
+    const orbit = frame % 4;
+    const starPositions = [
+      [8, 2], [15, 0], [22, 2], [15, 4]
+    ];
+    const p1 = starPositions[orbit];
+    const p2 = starPositions[(orbit + 2) % 4];
+    drawPattern(buf, p1[0], p1[1], ['.6.', '646', '.6.'], { '6': 6, '4': 4 });
+    drawPattern(buf, p2[0], p2[1], ['.1.', '161', '.1.'], { '1': 1, '6': 6 });
+    // Sweat drop on side
+    const dropY = frame % 2 === 0 ? 11 : 12;
+    drawPattern(buf, 25, dropY, ['.1.', '141', '.1.'], { '1': 1, '4': 4 });
+  } else if (state === 'needs_input' || state === 'alert') {
+    // Bouncing high-contrast pixel '?' decision placard above head + waving flag
+    const hop = frame % 2 === 0 ? 0 : 1;
+    drawPattern(buf, 12, hop, [
+      '1111111',
+      '1444441',
+      '1411141',
+      '1444141',
+      '1441441',
+      '1444441',
+      '1441441',
+      '1111111'
+    ], { '1': 1, '4': 4 });
+    // Little pixel pennant held in waving left paw
+    const fx = frame % 2 === 0 ? 1 : 3;
+    drawPattern(buf, fx, 6, [
+      '155',
+      '154',
+      '1..',
+      '1..'
+    ], { '1': 1, '4': 4, '5': 5 });
+  } else if (state === 'chase') {
+    // Running dust + miniature floating '?' so user knows why pet is chasing their cursor!
+    if (frame % 2 === 0) {
+      drawPattern(buf, 2, 23, ['.11', '141'], { '1': 2, '4': 4 });
+    } else {
+      drawPattern(buf, 4, 24, ['141'], { '1': 2, '4': 4 });
     }
+    const qy = frame % 2 === 0 ? 0 : 1;
+    drawPattern(buf, 23, qy, [
+      '.111.',
+      '14441',
+      '...1.',
+      '..1..',
+      '..1..'
+    ], { '1': 1, '4': 4 });
+  } else if (state === 'canceled') {
+    // Small calm sigh puff drifting upward
+    const sy = frame % 2 === 0 ? 4 : 3;
+    drawPattern(buf, 23, sy, [
+      '.22',
+      '242',
+      '22.'
+    ], { '2': 2, '4': 4 });
   } else if (state === 'celebrate') {
     // Pixel sparkles around head
     const yOff = frame % 2 === 0 ? 0 : 1;
@@ -641,20 +737,46 @@ function buildSpriteBuffer(options) {
       faceExpr = 'happy';
       break;
     }
-    case 'running': {
+    case 'running':
+    case 'chase': {
       oy = frame % 2 === 0 ? -1 : 0;
       earStyle = frame % 2 === 0 ? 'bounce_left' : 'bounce_right';
       armMode = 'run';
       footMode = 'run';
-      faceExpr = 'focus';
+      faceExpr = state === 'chase' ? 'eager' : 'focus';
       lookDir = 1;
+      break;
+    }
+    case 'error': {
+      ox = frame % 2 === 0 ? -1 : 1;
+      oy = 1;
+      earStyle = 'droop';
+      armMode = 'slump';
+      footMode = 'stand';
+      faceExpr = 'dizzy_x';
+      break;
+    }
+    case 'needs_input': {
+      oy = frame % 2 === 0 ? -1 : 0;
+      earStyle = 'perk_left';
+      armMode = 'wave_one';
+      footMode = 'stand';
+      faceExpr = 'eager';
+      break;
+    }
+    case 'canceled': {
+      oy = frame % 4 < 2 ? 0 : 1;
+      earStyle = 'droop';
+      armMode = 'goodbye';
+      footMode = 'stand';
+      faceExpr = 'sigh';
       break;
     }
     case 'alert': {
       oy = frame % 2 === 0 ? -2 : 0;
       armMode = 'alert';
       footMode = 'jump';
-      faceExpr = 'alert';
+      faceExpr = isError ? 'dizzy_x' : 'eager';
       break;
     }
     case 'celebrate': {

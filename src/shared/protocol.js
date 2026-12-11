@@ -19,12 +19,16 @@ const ANTI_DISTURB_MODES = {
 const PET_STATES = {
   IDLE: 'idle',
   NAP: 'nap',
+  PEEKABOO: 'peekaboo',
   LISTENING: 'listening',
   THINKING: 'thinking',
   READING: 'reading',
   DANCING: 'dancing',
   RUNNING: 'running',
-  ALERT: 'alert',
+  NEEDS_INPUT: 'needs_input',
+  CHASE: 'chase',
+  ERROR: 'error',
+  CANCELED: 'canceled',
   CELEBRATE: 'celebrate'
 };
 

@@ -173,15 +173,47 @@
     await window.agPetApi.setSimTyping(simTypingOn, 5.2);
   });
 
-  document.getElementById('btn-sim-alert').addEventListener('click', async () => {
+  document.getElementById('btn-sim-decision').addEventListener('click', async () => {
+    const activeGroups = (snapshot.groups || []).filter((g) => !g.pet.isHome);
+    const targetId = activeGroups.length > 0 ? activeGroups[activeGroups.length - 1].id : 'sim-task-1';
+    await window.agPetApi.sendSimEvent({
+      hookEventName: 'PreToolUse',
+      conversationId: targetId,
+      title: '需要你拍板决策',
+      toolCall: {
+        name: 'ask_question',
+        args: { questions: [{ question: '是否采用该方案并继续执行？' }] }
+      }
+    });
+  });
+
+  document.getElementById('btn-sim-error').addEventListener('click', async () => {
     const activeGroups = (snapshot.groups || []).filter((g) => !g.pet.isHome);
     const targetId = activeGroups.length > 0 ? activeGroups[activeGroups.length - 1].id : 'sim-task-1';
     await window.agPetApi.sendSimEvent({
       hookEventName: 'PostToolUse',
       conversationId: targetId,
-      title: '等待用户确认或修复错误',
+      title: '单元测试任务',
       toolCall: { name: 'run_command', args: { toolSummary: 'npm test' } },
       error: '测试断言失败 (exit 1)'
+    });
+  });
+
+  document.getElementById('btn-sim-cancel').addEventListener('click', async () => {
+    const activeGroups = (snapshot.groups || []).filter((g) => !g.pet.isHome);
+    let targetId = activeGroups.length > 0 ? activeGroups[activeGroups.length - 1].id : 'sim-task-1';
+    if (activeGroups.length === 0) {
+      await window.agPetApi.sendSimEvent({
+        hookEventName: 'PreInvocation',
+        conversationId: targetId,
+        title: '测试取消任务'
+      });
+    }
+    await window.agPetApi.sendSimEvent({
+      hookEventName: 'Stop',
+      conversationId: targetId,
+      terminationReason: 'USER_CANCELED',
+      fullyIdle: true
     });
   });
 
@@ -204,11 +236,17 @@
 
   document.getElementById('btn-sim-complete').addEventListener('click', async () => {
     const activeGroups = (snapshot.groups || []).filter((g) => !g.pet.isHome);
-    if (activeGroups.length === 0) return;
-    const last = activeGroups[activeGroups.length - 1];
+    let targetId = activeGroups.length > 0 ? activeGroups[activeGroups.length - 1].id : 'sim-task-1';
+    if (activeGroups.length === 0) {
+      await window.agPetApi.sendSimEvent({
+        hookEventName: 'PreInvocation',
+        conversationId: targetId,
+        title: '示例完成任务'
+      });
+    }
     await window.agPetApi.sendSimEvent({
       hookEventName: 'Stop',
-      conversationId: last.id,
+      conversationId: targetId,
       terminationReason: 'NO_TOOL_CALL',
       fullyIdle: true
     });
@@ -219,7 +257,7 @@
     await window.agPetApi.sendSimEvent({ hookEventName: 'sim:reset' });
     const modes = ['peekaboo', 'nap'];
     const mode = modes[simRestToggle++ % modes.length];
-    document.getElementById('btn-sim-rest').textContent = mode === 'peekaboo' ? '9. 当前: 躲猫猫 (点切睡觉)' : '9. 当前: 睡觉 (点切躲猫猫)';
+    document.getElementById('btn-sim-rest').textContent = mode === 'peekaboo' ? '11. 当前: 躲猫猫 (点切睡觉)' : '11. 当前: 睡觉 (点切躲猫猫)';
     await window.agPetApi.previewIdleMode(mode);
   });
 
@@ -237,7 +275,7 @@
     const btn = document.getElementById('btn-sim-typing');
     btn.textContent = '5. 模拟打字聆听 (关)';
     btn.classList.remove('active');
-    document.getElementById('btn-sim-rest').textContent = '9. 预览睡觉 / 躲猫猫';
+    document.getElementById('btn-sim-rest').textContent = '11. 预览睡觉 / 躲猫猫';
     await window.agPetApi.setSimTyping(false, 0);
     await window.agPetApi.sendSimEvent({ hookEventName: 'sim:reset' });
     await window.agPetApi.previewIdleMode('wake');

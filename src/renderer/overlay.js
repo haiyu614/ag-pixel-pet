@@ -10,11 +10,13 @@
   const { computeFormationTargets } = window.AgFormation;
   const AntiDisturbController = window.AntiDisturbController;
   const { IdleBehaviorController, getVisibleHitRect } = window.AgIdleBehavior;
+  const { DecisionChaseController } = window.AgDecisionChase;
   const RetroSfx = window.RetroSfx;
 
   const particles = new PixelParticleSystem();
   const antiDisturb = new AntiDisturbController();
   const idleBehavior = new IdleBehaviorController({ idleTimeoutMs: 10000 });
+  const decisionChase = new DecisionChaseController({ durationMs: 10000 });
   const sfx = new RetroSfx();
 
   let workArea = { width: window.innerWidth, height: window.innerHeight };
@@ -140,8 +142,11 @@
   function buildBubbleHtml(pet, expanded) {
     const summary = getCompactPlanSummary(pet);
     const steps = pet.steps || [];
-    const tagClass = pet.state === 'alert' ? 'bubble-tag alert' : (pet.isSubagent ? 'bubble-tag sub' : 'bubble-tag');
-    const tagLabel = pet.badge || (pet.isHome ? 'PET' : '#1');
+    const isErr = pet.state === 'error' || (pet.state === 'alert' && pet.isError);
+    const isDecision = pet.state === 'needs_input' || pet.needsInput;
+    const tagClass = isErr ? 'bubble-tag alert' : (pet.isSubagent ? 'bubble-tag sub' : 'bubble-tag');
+    const baseTag = pet.badge || (pet.isHome ? 'PET' : '#1');
+    const tagLabel = isErr ? `${baseTag} ✕` : (isDecision ? `${baseTag} ?` : baseTag);
 
     const progressHtml = steps.length > 0
       ? `<div class="pixel-progress">${steps.map((s) => {
@@ -210,14 +215,16 @@
       if (!ent) continue;
 
       const isExpanded = expandedPetId === pet.id || hoveredPetId === pet.id;
-      const isAlert = pet.state === 'alert';
+      const isErr = pet.state === 'error' || (pet.state === 'alert' && pet.isError);
+      const isDecision = pet.state === 'needs_input' || pet.needsInput || ent.effectiveState === 'chase';
+      const isAlert = isErr || isDecision;
       const isLatest = snapshot.lastUpdatedId === pet.id;
       const isHomeListening = pet.isHome && ent.effectiveState === 'listening';
 
       let shouldShow = false;
       if (pet.isHome) {
         shouldShow = isHomeListening;
-      } else if (isExpanded || isAlert) {
+      } else if (isExpanded || isAlert || pet.state === 'celebrate' || pet.state === 'canceled') {
         shouldShow = true;
       } else if (!isMulti) {
         shouldShow = true;
@@ -241,6 +248,7 @@
         });
         el.addEventListener('click', (e) => {
           e.stopPropagation();
+          decisionChase.dismiss(pet.id);
           const btn = e.target.closest('button[data-action]');
           if (btn) {
             const act = btn.dataset.action;
@@ -260,7 +268,7 @@
       }
 
       const wantExpanded = !pet.isHome && isExpanded;
-      const nextClass = `pixel-bubble${wantExpanded ? ' plan-card' : ''}${isAlert ? ' alert-mode' : ''}`;
+      const nextClass = `pixel-bubble${wantExpanded ? ' plan-card' : ''}${isErr ? ' alert-mode' : (isDecision ? ' decision-mode' : '')}`;
       if (el.className !== nextClass) el.className = nextClass;
 
       // Tint each task's Plan bubble to match its Tamagotchi color family
@@ -526,6 +534,7 @@
     }
 
     // Any pet (active task, subagent, or idle companion) can be dragged anywhere on screen!
+    decisionChase.dismiss(hit.pet.id);
     dragState = {
       petId: hit.pet.id,
       groupId: hit.groupId,
@@ -576,6 +585,7 @@
 
     const targets = lastFormationResult.targets;
     const liveIds = new Set(Object.keys(targets));
+    decisionChase.prune(liveIds);
 
     // Clean up vanished entities (emitting merge trail if needed)
     for (const [id, ent] of entities.entries()) {
@@ -595,8 +605,9 @@
     }
 
     const nowWallMs = Date.now();
+    let chaseSlotIdx = 0;
 
-    // Update entity positions, idle rest (10s nap/peekaboo & edge_peek) & anti-disturbance physics
+    // Update entity positions, idle rest (10s nap/peekaboo & edge_peek), 10s decision chase & anti-disturbance physics
     for (let i = 0; i < visibleList.length; i++) {
       const { pet } = visibleList[i];
       const tgt = targets[pet.id];
@@ -704,7 +715,7 @@
           ent.effectiveState = dragEdge ? 'edge_peek' : 'idle';
         }
       } else {
-        // Active task or subagent pet smoothly springs to its formation target
+        // Active task or subagent pet: check 10s decision cursor-chase first, else spring to formation/pinned slot
         antiDisturb.reset();
         idleBehavior.markActivity(nowWallMs);
         ent.opacity = 1;
@@ -713,14 +724,46 @@
         ent.edgeSide = null;
         ent.sleepyEdge = false;
         ent.pinnedByAlt = false;
-        if (!isBeingDragged) {
-          const lerp = Math.min(1, dt * 11);
-          const dx = tgt.x - ent.x;
-          ent.x += dx * lerp;
-          ent.y += (tgt.y - ent.y) * lerp;
-          ent.facing = dx < -6 ? -1 : 1;
+
+        const isDecision = pet.state === 'needs_input' || pet.needsInput;
+        if (!isBeingDragged && isDecision) {
+          const chase = decisionChase.update({
+            petId: pet.id,
+            isNeedsInput: true,
+            triggerToken: pet.needsInputAt || pet.updatedAt || 1,
+            nowMs: nowWallMs,
+            dt,
+            petX: ent.x,
+            petY: ent.y,
+            petSize: ent.size,
+            cursor: telemetry.cursor,
+            workArea,
+            slotIndex: chaseSlotIdx++
+          });
+          if (chase.active) {
+            ent.x = chase.x;
+            ent.y = chase.y;
+            ent.facing = chase.facing;
+            ent.effectiveState = chase.stateOverride || 'needs_input';
+          } else {
+            const lerp = Math.min(1, dt * 11);
+            const dx = tgt.x - ent.x;
+            ent.x += dx * lerp;
+            ent.y += (tgt.y - ent.y) * lerp;
+            ent.facing = dx < -6 ? -1 : 1;
+            ent.effectiveState = 'needs_input';
+          }
+        } else {
+          if (!isDecision) decisionChase.clear(pet.id);
+          if (!isBeingDragged) {
+            const lerp = Math.min(1, dt * 11);
+            const dx = tgt.x - ent.x;
+            ent.x += dx * lerp;
+            ent.y += (tgt.y - ent.y) * lerp;
+            ent.facing = dx < -6 ? -1 : 1;
+          }
+          ent.effectiveState = pet.state;
         }
-        ent.effectiveState = pet.state;
       }
     }
 
@@ -770,8 +813,10 @@
       const state = ent.effectiveState;
       const fps = state === 'dancing' ? 6
         : state === 'listening' ? Math.max(4, Math.min(10, 3 + telemetry.typingRate * 1.1))
-        : state === 'running' || state === 'dodge' ? 8
-        : state === 'alert' || state === 'celebrate' ? 6
+        : state === 'running' || state === 'dodge' || state === 'chase' ? 9
+        : state === 'error' ? 7
+        : state === 'needs_input' || state === 'alert' || state === 'celebrate' ? 5.5
+        : state === 'canceled' ? 2.5
         : state === 'peekaboo' || state === 'edge_peek' ? 1.8
         : 2.5;
       const frame = Math.floor(animClock * fps + i * 3);
@@ -793,9 +838,11 @@
       if (ent.pinnedByAlt) {
         drawPixelPill('PIN', ent.x + ent.size / 2, ent.y - 2, pal.ui.badgeBg, pal.ui.badgeText, pal.ui.border);
       } else if (!pet.isHome && pet.badge) {
-        const bg = pet.state === 'alert' ? petPal.ui.alertBg : (pet.isSubagent ? petPal.ui.subBadgeBg : petPal.ui.badgeBg);
-        const fg = pet.state === 'alert' ? petPal.ui.alertText : (pet.isSubagent ? petPal.ui.subBadgeText : petPal.ui.badgeText);
-        drawPixelPill(pet.badge, ent.x + ent.size / 2, ent.y - 2, bg, fg, petPal.ui.border);
+        const isErr = pet.state === 'error' || (pet.state === 'alert' && pet.isError);
+        const bg = isErr ? petPal.ui.alertBg : (pet.isSubagent ? petPal.ui.subBadgeBg : petPal.ui.badgeBg);
+        const fg = isErr ? petPal.ui.alertText : (pet.isSubagent ? petPal.ui.subBadgeText : petPal.ui.badgeText);
+        const pillText = isErr ? `${pet.badge}!` : (pet.state === 'needs_input' ? `${pet.badge}?` : pet.badge);
+        drawPixelPill(pillText, ent.x + ent.size / 2, ent.y - 2, bg, fg, petPal.ui.border);
       }
     }
 
@@ -878,6 +925,8 @@
     idleBehavior.markActivity(Date.now());
     if (cue.type === 'split') sfx.split();
     else if (cue.type === 'step') sfx.step();
+    else if (cue.type === 'error') sfx.error();
+    else if (cue.type === 'needs_input') sfx.needsInput();
     else if (cue.type === 'alert') sfx.alert();
     else if (cue.type === 'merge') sfx.merge();
     else if (cue.type === 'complete') {

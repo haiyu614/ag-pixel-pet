@@ -7,6 +7,15 @@ const EventEmitter = require('events');
 const STALE_TASK_MS = 3 * 60 * 1000;      // 3 min inactivity -> auto-retire zombie task
 const CELEBRATE_HOLD_MS = 2600;           // Keep celebrating pet visible before merging back
 const SUBAGENT_CELEBRATE_MS = 2000;
+const CANCELED_HOLD_MS = 2000;            // Calm goodbye wave before fading out
+
+const ERROR_STOP_REASONS = new Set([
+  'ERROR',
+  'MAX_INVOCATIONS',
+  'MAX_FORCED_INVOCATIONS',
+  'MAX_TOKEN_BUDGET_EXCEEDED',
+  'TERMINAL_CUSTOM_HOOK'
+]);
 
 function trimLabel(text, maxLen = 28) {
   const clean = String(text || '').replace(/\s+/g, ' ').trim();
@@ -55,7 +64,7 @@ function describeToolCall(toolName, args) {
   }
   if (low === 'ask_question') {
     const q = Array.isArray(a.questions) && a.questions[0] ? a.questions[0].question : '';
-    return { state: 'alert', needsInput: true, label: trimLabel(q || '等待你的回复确认', 26) };
+    return { state: 'needs_input', needsInput: true, label: trimLabel(q || '需要你拍板决策', 26) };
   }
   if (low === 'read_file' || low === 'view_file' || low === 'read_resource') {
     const p = a.Path || a.path || a.Uri || '';
@@ -129,6 +138,8 @@ class TaskCoordinator extends EventEmitter {
         state: 'thinking',
         isError: false,
         needsInput: false,
+        needsInputAt: 0,
+        pendingFeedback: false,
         focus: '',
         currentLabel: '准备执行',
         steps: [],           // [{ title, status }]
@@ -170,6 +181,7 @@ class TaskCoordinator extends EventEmitter {
         state: info.state || 'dancing',
         isError: false,
         needsInput: false,
+        needsInputAt: 0,
         focus: '',
         currentLabel: trimLabel(info.label || info.role || '子代理协作中', 24),
         steps: [],
@@ -193,46 +205,84 @@ class TaskCoordinator extends EventEmitter {
     return sub;
   }
 
-  completeSubagent(subId, isError = false, message = '') {
+  completeSubagent(subId, outcome = 'complete', message = '') {
     const sub = this.subagents.get(subId);
     if (!sub) return;
-    sub.updatedAt = Date.now();
-    if (isError) {
-      sub.state = 'alert';
+    const mode = outcome === true ? 'error' : (outcome === false ? 'complete' : outcome);
+    const now = Date.now();
+    sub.updatedAt = now;
+    if (mode === 'error') {
+      sub.state = 'error';
       sub.isError = true;
-      sub.currentLabel = trimLabel(message || '子代理执行异常', 24);
-      this.emit('cue', { type: 'alert', id: subId });
+      sub.needsInput = false;
+      sub.needsInputAt = 0;
+      sub.currentLabel = trimLabel(message || '子代理执行失败', 24);
+      this.emit('cue', { type: 'error', id: subId });
+    } else if (mode === 'canceled') {
+      sub.state = 'canceled';
+      sub.isError = false;
+      sub.needsInput = false;
+      sub.needsInputAt = 0;
+      sub.currentLabel = '子任务已取消';
+      sub.retireAt = now + CANCELED_HOLD_MS;
+      this.emit('cue', { type: 'canceled', id: subId, isSubagent: true, parentId: sub.parentId });
     } else {
       sub.state = 'celebrate';
       sub.isError = false;
       sub.needsInput = false;
+      sub.needsInputAt = 0;
       sub.currentLabel = '子任务完成!';
-      sub.retireAt = Date.now() + SUBAGENT_CELEBRATE_MS;
+      sub.retireAt = now + SUBAGENT_CELEBRATE_MS;
       this.emit('cue', { type: 'complete', id: subId, isSubagent: true, parentId: sub.parentId });
     }
     this.lastUpdatedId = subId;
   }
 
-  completeTopTask(conversationId, isError = false, message = '') {
+  completeTopTask(conversationId, outcome = 'complete', message = '') {
     const task = this.tasks.get(conversationId);
     if (!task) return;
-    task.updatedAt = Date.now();
-    if (isError) {
-      task.state = 'alert';
+    const mode = outcome === true ? 'error' : (outcome === false ? 'complete' : outcome);
+    const now = Date.now();
+    task.updatedAt = now;
+    if (mode === 'error') {
+      task.state = 'error';
       task.isError = true;
-      task.currentLabel = trimLabel(message || '任务出错，请查看', 26);
-      this.emit('cue', { type: 'alert', id: conversationId });
+      task.needsInput = false;
+      task.needsInputAt = 0;
+      task.pendingFeedback = false;
+      task.currentLabel = trimLabel(message || '任务失败，请查看', 26);
+      this.emit('cue', { type: 'error', id: conversationId });
+    } else if (mode === 'needs_input') {
+      task.state = 'needs_input';
+      task.isError = false;
+      task.needsInput = true;
+      task.needsInputAt = now;
+      task.pendingFeedback = false;
+      task.retireAt = 0;
+      task.currentLabel = trimLabel(message || '方案待你确认决策', 26);
+      this.emit('cue', { type: 'needs_input', id: conversationId });
+    } else if (mode === 'canceled') {
+      task.state = 'canceled';
+      task.isError = false;
+      task.needsInput = false;
+      task.needsInputAt = 0;
+      task.pendingFeedback = false;
+      task.currentLabel = '任务已取消';
+      task.retireAt = now + CANCELED_HOLD_MS;
+      this.emit('cue', { type: 'canceled', id: conversationId, isSubagent: false });
     } else {
       task.state = 'celebrate';
       task.isError = false;
       task.needsInput = false;
+      task.needsInputAt = 0;
+      task.pendingFeedback = false;
       task.currentLabel = '任务已完成!';
       if (task.steps.length > 0) {
         task.steps = task.steps.map((s) =>
           s.status === 'in_progress' ? { ...s, status: 'done' } : s
         );
       }
-      task.retireAt = Date.now() + CELEBRATE_HOLD_MS;
+      task.retireAt = now + CELEBRATE_HOLD_MS;
       this.emit('cue', { type: 'complete', id: conversationId, isSubagent: false });
     }
     this.lastUpdatedId = conversationId;
@@ -280,6 +330,8 @@ class TaskCoordinator extends EventEmitter {
         this.spawnOrUpdateSubagent(conversationId, pid, {
           title,
           state: 'thinking',
+          isError: false,
+          needsInput: false,
           label: '思考下一步...'
         });
       } else {
@@ -287,6 +339,8 @@ class TaskCoordinator extends EventEmitter {
         task.state = 'thinking';
         task.isError = false;
         task.needsInput = false;
+        task.needsInputAt = 0;
+        task.pendingFeedback = false;
         if (!task.currentLabel || task.currentLabel === '准备执行') {
           task.currentLabel = '思考方案中...';
         }
@@ -400,6 +454,12 @@ class TaskCoordinator extends EventEmitter {
       }
 
       // 4. Plan Markdown artifact sync (`write_file` / `edit_file` inside artifactDirectoryPath)
+      if (lowTool === 'write_file' || lowTool === 'edit_file') {
+        const meta = toolArgs.ArtifactMetadata || toolArgs.artifactMetadata;
+        if (meta && meta.RequestFeedback === true && !isKnownSub) {
+          target.pendingFeedback = true;
+        }
+      }
       if ((lowTool === 'write_file' || lowTool === 'edit_file') && evt === 'PostToolUse') {
         const filePath = String(toolArgs.Path || toolArgs.path || '');
         const artifactDir = String(payload.artifactDirectoryPath || '');
@@ -432,10 +492,12 @@ class TaskCoordinator extends EventEmitter {
 
       // 6. Tool error handling on PostToolUse
       if (evt === 'PostToolUse' && payload.error) {
-        target.state = 'alert';
+        target.state = 'error';
         target.isError = true;
-        target.currentLabel = `出错: ${trimLabel(payload.error, 22)}`;
-        this.emit('cue', { type: 'alert', id: target.id });
+        target.needsInput = false;
+        target.needsInputAt = 0;
+        target.currentLabel = `失败: ${trimLabel(payload.error, 22)}`;
+        this.emit('cue', { type: 'error', id: target.id });
         this.lastUpdatedId = target.id;
         this.emitChange();
         return;
@@ -449,13 +511,15 @@ class TaskCoordinator extends EventEmitter {
         target.isError = false;
         target.currentLabel = desc.label;
         if (target.needsInput) {
-          this.emit('cue', { type: 'alert', id: target.id });
+          target.needsInputAt = Date.now();
+          this.emit('cue', { type: 'needs_input', id: target.id });
         }
       } else {
         // PostToolUse succeeded -> stay lively dancing/thinking until Stop
         target.isError = false;
         target.needsInput = false;
-        if (target.state === 'alert') target.state = 'thinking';
+        target.needsInputAt = 0;
+        if (target.state === 'error' || target.state === 'needs_input') target.state = 'thinking';
       }
 
       this.lastUpdatedId = target.id;
@@ -477,16 +541,27 @@ class TaskCoordinator extends EventEmitter {
 
     if (evt === 'Stop') {
       const reason = String(payload.terminationReason || '');
-      const hasErr = Boolean(payload.error) || reason === 'ERROR';
+      const isCanceled = reason === 'USER_CANCELED';
+      const hasErr = Boolean(payload.error) || ERROR_STOP_REASONS.has(reason);
+      const errMsg = payload.error || (reason === 'MAX_INVOCATIONS' ? '达到最大调用次数中断' : reason === 'MAX_TOKEN_BUDGET_EXCEEDED' ? '超出上下文预算中断' : '任务执行失败');
+
       if (isKnownSub && this.subagents.has(conversationId)) {
-        this.completeSubagent(conversationId, hasErr, payload.error || '');
+        const subOutcome = isCanceled ? 'canceled' : (hasErr ? 'error' : 'complete');
+        this.completeSubagent(conversationId, subOutcome, hasErr ? errMsg : '');
       } else if (this.tasks.has(conversationId)) {
-        this.completeTopTask(conversationId, hasErr, payload.error || '');
-        // Also cleanly wrap up any remaining subagents under this parent when fullyIdle
-        if (!hasErr && payload.fullyIdle !== false) {
+        const task = this.tasks.get(conversationId);
+        let outcome = 'complete';
+        if (isCanceled) outcome = 'canceled';
+        else if (hasErr) outcome = 'error';
+        else if (task.pendingFeedback) outcome = 'needs_input';
+
+        this.completeTopTask(conversationId, outcome, hasErr ? errMsg : '');
+
+        // Cleanly wrap up any remaining subagents under this parent when fullyIdle
+        if (!hasErr && outcome !== 'needs_input' && payload.fullyIdle !== false) {
           for (const [sid, sub] of this.subagents.entries()) {
             if (sub.parentId === conversationId && !sub.retireAt) {
-              this.completeSubagent(sid, false);
+              this.completeSubagent(sid, isCanceled ? 'canceled' : 'complete');
             }
           }
         }
@@ -543,6 +618,7 @@ class TaskCoordinator extends EventEmitter {
           state: s.state,
           isError: s.isError,
           needsInput: s.needsInput,
+          needsInputAt: s.needsInputAt || 0,
           focus: s.focus,
           currentLabel: s.currentLabel,
           steps: s.steps,
@@ -564,6 +640,7 @@ class TaskCoordinator extends EventEmitter {
           state: t.state,
           isError: t.isError,
           needsInput: t.needsInput,
+          needsInputAt: t.needsInputAt || 0,
           focus: t.focus,
           currentLabel: t.currentLabel,
           steps: t.steps,
@@ -593,6 +670,7 @@ class TaskCoordinator extends EventEmitter {
           state: 'idle',
           isError: false,
           needsInput: false,
+          needsInputAt: 0,
           focus: '',
           currentLabel: '',
           steps: [],

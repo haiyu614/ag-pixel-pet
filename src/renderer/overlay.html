@@ -64,6 +64,24 @@
       border-color: var(--ui-alert-bg);
     }
 
+    .pixel-bubble.decision-mode {
+      border-style: solid;
+      animation: decisionPulse 0.9s steps(2) infinite;
+    }
+
+    @keyframes decisionPulse {
+      0%, 100% {
+        box-shadow:
+          2px 2px 0 var(--ui-border),
+          inset 0 0 0 2px var(--ui-bg-deep);
+      }
+      50% {
+        box-shadow:
+          3px 3px 0 var(--ui-badge-bg),
+          inset 0 0 0 2px var(--ui-badge-bg);
+      }
+    }
+
     .pixel-bubble::after {
       content: "";
       position: absolute;
@@ -326,6 +344,7 @@
   <script src="./formation.js"></script>
   <script src="./anti-disturb.js"></script>
   <script src="./idle-behavior.js"></script>
+  <script src="./decision-chase.js"></script>
   <script src="./overlay.js"></script>
 </body>
 </html>

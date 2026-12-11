@@ -128,6 +128,43 @@ test('computeFormationTargets clusters subagents with parent, steps out alerts, 
   assert.equal(res.targets['conv-6'], undefined);
 });
 
+test('computeFormationTargets honors dragged positions anywhere on screen even during active bottom_lineup/right_stack tasks', () => {
+  const groups = [
+    {
+      id: 'conv-1',
+      taskNumber: 1,
+      pet: { id: 'conv-1', isHome: false, state: 'dancing' },
+      subagents: [{ id: 'sub-1a', state: 'running' }]
+    },
+    {
+      id: 'conv-2',
+      taskNumber: 2,
+      pet: { id: 'conv-2', isHome: false, state: 'thinking' },
+      subagents: []
+    }
+  ];
+
+  const res = computeFormationTargets({
+    groups,
+    workArea: { width: 1920, height: 1040 },
+    scale: 2,
+    formation: 'bottom_lineup',
+    maxVisibleGroups: 5,
+    freePositions: {
+      'conv-1': { x: 120, y: 40 }
+    }
+  });
+
+  // Dragged active task #1 stays at top-left (120, 40) instead of snapping back to taskbar
+  assert.equal(res.targets['conv-1'].x, 120);
+  assert.equal(res.targets['conv-1'].y, 40);
+  // Its subagent follows near (120, 40)
+  assert.ok(res.targets['sub-1a'].x > 120 && res.targets['sub-1a'].x < 260);
+  assert.ok(res.targets['sub-1a'].y >= 40 && res.targets['sub-1a'].y <= 90);
+  // Non-dragged task #2 stays neatly queued at the bottom taskbar
+  assert.ok(res.targets['conv-2'].y > 900);
+});
+
 test('AntiDisturbController hybrid mode: fast pass ghosts, linger dodges, Alt pins immediately', () => {
   const ad = new AntiDisturbController();
   const wa = { width: 1920, height: 1040 };

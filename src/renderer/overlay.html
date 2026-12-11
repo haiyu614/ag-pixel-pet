@@ -81,6 +81,18 @@
       border-top-color: var(--ui-alert-bg);
     }
 
+    /* When pet is dragged near the top of the screen, bubble flips neatly below it */
+    .pixel-bubble.below::after {
+      bottom: auto;
+      top: -8px;
+      border-top: none;
+      border-bottom: 6px solid var(--ui-border);
+    }
+
+    .pixel-bubble.below.alert-mode::after {
+      border-bottom-color: var(--ui-alert-bg);
+    }
+
     .bubble-header {
       display: flex;
       align-items: center;

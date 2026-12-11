@@ -32,6 +32,7 @@ let settings = { ...DEFAULT_SETTINGS };
 let freePositions = {};
 let hitRects = []; // [{ x, y, w, h }] in overlay local DIP coords
 let ignoringMouse = true;
+let isDraggingOverlay = false;
 let simTypingOverride = { active: false, rate: 0 };
 let cursorPollTimer = null;
 let isQuitting = false;
@@ -204,11 +205,28 @@ function openSimulatorWindow() {
   });
 }
 
+function clearCustomTaskPositions() {
+  const next = {};
+  if (freePositions['__home__']) next['__home__'] = freePositions['__home__'];
+  freePositions = next;
+  saveSettings();
+  broadcast('settings:updated', { settings, freePositions });
+}
+
 function applySettingsPatch(patch) {
   if (!patch || typeof patch !== 'object') return settings;
   const prevTyping = settings.typingSensor;
   const prevVisible = settings.visible;
+  const switchingQueueFormation =
+    patch.formation &&
+    patch.formation !== settings.formation &&
+    (patch.formation === FORMATIONS.BOTTOM_LINEUP || patch.formation === FORMATIONS.RIGHT_STACK);
   settings = { ...settings, ...patch };
+  if (switchingQueueFormation) {
+    const next = {};
+    if (freePositions['__home__']) next['__home__'] = freePositions['__home__'];
+    freePositions = next;
+  }
   saveSettings();
 
   if (sensor && settings.typingSensor !== prevTyping) {
@@ -259,6 +277,11 @@ function buildContextMenuTemplate() {
           type: 'radio',
           checked: settings.formation === FORMATIONS.FREE_SCATTER,
           click: () => applySettingsPatch({ formation: FORMATIONS.FREE_SCATTER })
+        },
+        { type: 'separator' },
+        {
+          label: '重新整队归位（清除手动拖拽位置）',
+          click: () => clearCustomTaskPositions()
         }
       ]
     },
@@ -389,7 +412,7 @@ function startTelemetryLoop() {
       }
     }
 
-    const wantIgnore = !overInteractive;
+    const wantIgnore = isDraggingOverlay ? false : !overInteractive;
     if (wantIgnore !== ignoringMouse) {
       ignoringMouse = wantIgnore;
       overlayWin.setIgnoreMouseEvents(ignoringMouse);
@@ -461,6 +484,14 @@ async function handleControlRequest(body) {
 function registerIpc() {
   ipcMain.on('overlay:hit-rects', (_e, rects) => {
     hitRects = Array.isArray(rects) ? rects : [];
+  });
+
+  ipcMain.on('overlay:dragging', (_e, active) => {
+    isDraggingOverlay = Boolean(active);
+    if (overlayWin && !overlayWin.isDestroyed() && isDraggingOverlay && ignoringMouse) {
+      ignoringMouse = false;
+      overlayWin.setIgnoreMouseEvents(false);
+    }
   });
 
   ipcMain.on('pet:focus-antigravity', () => {

@@ -5,6 +5,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('agPetApi', {
   // Overlay -> Main
   reportHitRects: (rects) => ipcRenderer.send('overlay:hit-rects', rects),
+  setDragging: (active) => ipcRenderer.send('overlay:dragging', Boolean(active)),
   focusAntigravity: () => ipcRenderer.send('pet:focus-antigravity'),
   openContextMenu: (petId) => ipcRenderer.send('pet:context-menu', petId),
   openSimulator: () => ipcRenderer.send('app:open-simulator'),

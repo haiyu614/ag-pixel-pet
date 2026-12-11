@@ -276,12 +276,17 @@
         el._lastHtml = html;
       }
 
-      // Position above the pet, clamped neatly inside the workArea
+      // Position above the pet by default; flip below if pet is parked near the top of the screen
       const rect = el.getBoundingClientRect();
       const bw = rect.width || (wantExpanded ? 240 : 168);
       const bh = rect.height || (wantExpanded ? 140 : 40);
       let left = ent.x + ent.size / 2 - bw / 2;
       let top = ent.y - bh - 16;
+      const placeBelow = top < 8;
+      if (placeBelow) {
+        top = ent.y + ent.size + 14;
+      }
+      el.classList.toggle('below', placeBelow);
       left = Math.max(8, Math.min(workArea.width - bw - 8, left));
       top = Math.max(8, Math.min(workArea.height - bh - 12, top));
       el.style.left = `${Math.round(left)}px`;
@@ -435,8 +440,43 @@
   }
 
   // Pointer interactions on overlay window
+  function finishDrag() {
+    if (!dragState) return;
+    const ds = dragState;
+    dragState = null;
+    window.agPetApi.setDragging(false);
+    document.body.style.cursor = 'default';
+    if (ds.moved) {
+      const ent = entities.get(ds.petId);
+      if (ent) {
+        freePositions[ds.posKey] = { x: ent.x, y: ent.y };
+        window.agPetApi.saveFreePosition(ds.posKey, { x: ent.x, y: ent.y });
+        // Keep idle home spot synced when dragging the sole active top-level task
+        if (!ds.isSubagent && ds.posKey !== '__home__' && snapshot.topTaskCount === 1) {
+          freePositions['__home__'] = { x: ent.x, y: ent.y };
+          window.agPetApi.saveFreePosition('__home__', { x: ent.x, y: ent.y });
+        }
+        idleBehavior.markActivity(Date.now());
+      }
+    } else {
+      // Treated as a click on pet — wake up & focus Antigravity
+      idleBehavior.markActivity(Date.now());
+      const ent = entities.get(ds.petId);
+      if (ent && ds.petId === '__home__') {
+        window.agPetApi.focusAntigravity();
+      } else {
+        expandedPetId = (expandedPetId === ds.petId) ? null : ds.petId;
+        window.agPetApi.focusAntigravity();
+      }
+    }
+  }
+
   window.addEventListener('mousemove', (e) => {
     if (dragState) {
+      if ((e.buttons & 1) === 0) {
+        finishDrag();
+        return;
+      }
       const nx = e.clientX - dragState.offsetX;
       const ny = e.clientY - dragState.offsetY;
       if (Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY) > 4) {
@@ -444,10 +484,10 @@
       }
       const ent = entities.get(dragState.petId);
       if (ent) {
-        // Allow dragging all the way flush to left/right screen edges for edge_peek
+        // Allow dragging seamlessly anywhere across the entire desktop workArea (0..width, 0..height)
         ent.x = Math.max(0, Math.min(workArea.width - ent.size, nx));
-        ent.y = Math.max(16, Math.min(workArea.height - ent.size, ny));
-        freePositions[dragState.groupId] = { x: ent.x, y: ent.y };
+        ent.y = Math.max(0, Math.min(workArea.height - ent.size, ny));
+        freePositions[dragState.posKey] = { x: ent.x, y: ent.y };
       }
       return;
     }
@@ -455,7 +495,7 @@
     const hit = hitTestPet(e.clientX, e.clientY);
     if (hit) {
       hoveredPetId = hit.pet.id;
-      document.body.style.cursor = 'pointer';
+      document.body.style.cursor = 'grab';
     } else if (!e.target.closest('.pixel-bubble') && !e.target.closest('.overflow-drawer')) {
       hoveredPetId = null;
       document.body.style.cursor = hitTestOverflowBadge(e.clientX, e.clientY) ? 'pointer' : 'default';
@@ -485,47 +525,28 @@
       return;
     }
 
-    // Allow dragging top-level pets in idle/free_scatter (or when Alt is held)
-    const canDrag = !hit.pet.isSubagent && (hit.pet.isHome || settings.formation === 'free_scatter' || telemetry.altHeld);
-    if (canDrag) {
-      dragState = {
-        petId: hit.pet.id,
-        groupId: hit.groupId,
-        offsetX: e.clientX - hit.ent.x,
-        offsetY: e.clientY - hit.ent.y,
-        startX: e.clientX,
-        startY: e.clientY,
-        moved: false
-      };
-    } else {
-      // Clicking queued task pet toggles its Plan checklist & focuses Antigravity
-      expandedPetId = (expandedPetId === hit.pet.id) ? null : hit.pet.id;
-      window.agPetApi.focusAntigravity();
-    }
+    // Any pet (active task, subagent, or idle companion) can be dragged anywhere on screen!
+    dragState = {
+      petId: hit.pet.id,
+      groupId: hit.groupId,
+      posKey: hit.pet.isSubagent ? hit.pet.id : hit.groupId,
+      isSubagent: Boolean(hit.pet.isSubagent),
+      offsetX: e.clientX - hit.ent.x,
+      offsetY: e.clientY - hit.ent.y,
+      startX: e.clientX,
+      startY: e.clientY,
+      moved: false
+    };
+    document.body.style.cursor = 'grabbing';
+    window.agPetApi.setDragging(true);
   });
 
   window.addEventListener('mouseup', () => {
-    if (!dragState) return;
-    const ds = dragState;
-    dragState = null;
-    if (ds.moved) {
-      const ent = entities.get(ds.petId);
-      if (ent) {
-        freePositions[ds.groupId] = { x: ent.x, y: ent.y };
-        window.agPetApi.saveFreePosition(ds.groupId, { x: ent.x, y: ent.y });
-        idleBehavior.markActivity(Date.now());
-      }
-    } else {
-      // Treated as a click on pet — wake up & focus Antigravity
-      idleBehavior.markActivity(Date.now());
-      const ent = entities.get(ds.petId);
-      if (ent && ds.petId === '__home__') {
-        window.agPetApi.focusAntigravity();
-      } else {
-        expandedPetId = (expandedPetId === ds.petId) ? null : ds.petId;
-        window.agPetApi.focusAntigravity();
-      }
-    }
+    finishDrag();
+  });
+
+  window.addEventListener('blur', () => {
+    if (dragState) finishDrag();
   });
 
   window.addEventListener('contextmenu', (e) => {

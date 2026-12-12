@@ -8,11 +8,14 @@ const http = require('node:http');
 
 const { TaskCoordinator, parseMarkdownChecklist } = require('../src/main/coordinator');
 const { LocalHttpServer } = require('../src/main/http-server');
+const { createConversation } = require('../src/main/ls-client');
 const { computeFormationTargets } = require('../src/renderer/formation');
 const { AntiDisturbController } = require('../src/renderer/anti-disturb');
 const { IdleBehaviorController, getVisibleHitRect } = require('../src/renderer/idle-behavior');
 const { DecisionChaseController } = require('../src/renderer/decision-chase');
 const { getPalette, getTaskPalette, TASK_TINTS } = require('../src/shared/palettes');
+const { isWithinQuietHours } = require('../src/shared/protocol');
+const { CHARACTER_IDS, resolveCharacterForTask, resolvePetPalette } = require('../src/renderer/characters');
 const { buildSpriteBuffer, GRID } = require('../src/renderer/sprites');
 
 test('TaskCoordinator separates top-level tasks (#1, #2) from subagents (1a, 1b) and syncs Plan steps', () => {
@@ -218,33 +221,152 @@ test('AntiDisturbController hybrid mode: fast pass ghosts, linger dodges, Alt pi
   assert.equal(rPin.clickThrough, false);
 });
 
-test('buildSpriteBuffer produces valid and distinct 32x32 buffers for every animation state', () => {
-  const states = ['idle', 'nap', 'peekaboo', 'listening', 'thinking', 'reading', 'dancing', 'running', 'chase', 'needs_input', 'error', 'canceled', 'celebrate', 'dodge', 'edge_peek'];
-  const buffers = {};
-  for (const st of states) {
-    const buf = buildSpriteBuffer({ state: st, frame: 2, isSubagent: st === 'running', edgeSide: st === 'edge_peek' ? 'right' : null });
-    buffers[st] = buf;
-    assert.equal(buf.length, GRID * GRID);
-    let filled = 0;
-    let outline = 0;
-    for (let i = 0; i < buf.length; i++) {
-      if (buf[i] > 0) filled++;
-      if (buf[i] === 1) outline++;
-    }
-    assert.ok(filled > 40, `state ${st} should render visible pixels`);
-    assert.ok(outline > 15, `state ${st} should have crisp pixel outline`);
-  }
+test('buildSpriteBuffer produces valid and distinct 48x48 buffers for all 7 characters and states including UglyCat hybrid car ride', () => {
+  assert.equal(GRID, 48);
+  assert.equal(CHARACTER_IDS.length, 7);
 
-  // Verify error, needs_input, celebrate, and canceled are visually very distinct
+  const states = [
+    'idle', 'nap', 'peekaboo', 'listening', 'thinking', 'reading',
+    'dancing', 'running', 'chase', 'needs_input', 'error', 'canceled',
+    'celebrate', 'dodge', 'edge_peek', 'poke', 'tea'
+  ];
+
   const diffPixels = (a, b) => {
     let diff = 0;
     for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) diff++;
     return diff;
   };
-  assert.ok(diffPixels(buffers.error, buffers.needs_input) > 40, 'error and needs_input must look clearly different');
-  assert.ok(diffPixels(buffers.error, buffers.celebrate) > 40, 'error and celebrate must look clearly different');
-  assert.ok(diffPixels(buffers.needs_input, buffers.celebrate) > 40, 'needs_input and celebrate must look clearly different');
-  assert.ok(diffPixels(buffers.canceled, buffers.celebrate) > 30, 'canceled and celebrate must look clearly different');
+
+  for (const ch of CHARACTER_IDS) {
+    const buffers = {};
+    for (const st of states) {
+      const buf = buildSpriteBuffer({
+        character: ch,
+        state: st,
+        frame: 2,
+        isSubagent: st === 'running',
+        edgeSide: st === 'edge_peek' ? 'right' : null,
+        eyeDx: st === 'idle' ? 1 : 0,
+        fastTyping: st === 'listening'
+      });
+      buffers[st] = buf;
+      assert.equal(buf.length, GRID * GRID);
+      let filled = 0;
+      let outline = 0;
+      for (let i = 0; i < buf.length; i++) {
+        if (buf[i] > 0) filled++;
+        if (buf[i] === 1) outline++;
+      }
+      assert.ok(filled > 60, `${ch}:${st} should render visible pixels (got ${filled})`);
+      assert.ok(outline > 20, `${ch}:${st} should have crisp pixel outline (got ${outline})`);
+    }
+    assert.ok(diffPixels(buffers.error, buffers.needs_input) > 40, `${ch}: error vs needs_input`);
+    assert.ok(diffPixels(buffers.error, buffers.celebrate) > 40, `${ch}: error vs celebrate`);
+    assert.ok(diffPixels(buffers.idle, buffers.peekaboo) > 100, `${ch}: idle vs peekaboo`);
+    assert.ok(diffPixels(buffers.idle, buffers.edge_peek) > 100, `${ch}: idle vs edge_peek`);
+  }
+
+  // Verify UglyCat hybrid: V4 blank_sit (idle), V4 loaf_lie (nap), V4 tilt_sit (needs_input), V4 serious_stand (running), and V6 car_ride (poke/celebrate/chase)!
+  const uIdle = buildSpriteBuffer({ character: 'uglycat', state: 'idle', frame: 0 });
+  const uNap = buildSpriteBuffer({ character: 'uglycat', state: 'nap', frame: 0 });
+  const uTilt = buildSpriteBuffer({ character: 'uglycat', state: 'needs_input', frame: 0 });
+  const uStand = buildSpriteBuffer({ character: 'uglycat', state: 'running', frame: 0 });
+  const uCar = buildSpriteBuffer({ character: 'uglycat', state: 'poke', frame: 0 });
+  assert.ok(diffPixels(uIdle, uNap) > 180, 'UglyCat blank_sit and loaf_lie must be distinct poses');
+  assert.ok(diffPixels(uIdle, uTilt) > 180, 'UglyCat blank_sit and tilt_sit must be distinct poses');
+  assert.ok(diffPixels(uIdle, uStand) > 180, 'UglyCat blank_sit and serious_stand must be distinct poses');
+  assert.ok(diffPixels(uIdle, uCar) > 220, 'UglyCat interactive poke/car_ride must be distinct from idle');
+  // Car ride must include bright blue steering wheel index 15!
+  assert.ok(uCar.includes(15), 'UglyCat car_ride must render bright blue steering wheel (index 15)');
+});
+
+test('resolveCharacterForTask & resolvePetPalette support All-Star Mix and Signature vs Retro color modes', () => {
+  const mixSettings = { character: 'uglycat', allStarMix: true };
+  assert.equal(resolveCharacterForTask(mixSettings, 0), 'uglycat');
+  assert.equal(resolveCharacterForTask(mixSettings, 1), 'uglycat');
+  const assigned = new Set();
+  for (let n = 1; n <= 7; n++) assigned.add(resolveCharacterForTask(mixSettings, n));
+  assert.equal(assigned.size, 7, 'All-Star Mix must assign all 7 distinct characters across parallel tasks #1..#7');
+
+  const singleSettings = { character: 'derpfrog', allStarMix: false };
+  assert.equal(resolveCharacterForTask(singleSettings, 1), 'derpfrog');
+  assert.equal(resolveCharacterForTask(singleSettings, 4), 'derpfrog');
+
+  const base = getPalette('dmg');
+  const taskPal = getTaskPalette('dmg', 2);
+  const sigPal = resolvePetPalette(base, taskPal, 'uglycat', 'signature');
+  const retroPal = resolvePetPalette(base, taskPal, 'uglycat', 'retro');
+  assert.equal(sigPal.sprite[15], '#2c7be5', 'Signature color preserves character original colors');
+  assert.equal(sigPal.ui.badgeBg, taskPal.ui.badgeBg, 'Signature mode preserves distinct task UI badge color');
+  assert.equal(retroPal.sprite[3], taskPal.sprite[3], 'Retro mode applies monochrome/cartridge tint to sprite');
+  assert.ok(retroPal.sprite[15], 'Retro mode expands all 15 palette indices');
+});
+
+test('D1 Smart Anti-Disturb: isWithinQuietHours and DecisionChaseController suppression', () => {
+  // Overnight quiet window 22:00 -> 08:00
+  assert.equal(isWithinQuietHours(new Date('2026-01-01T23:30:00'), 22, 8), true);
+  assert.equal(isWithinQuietHours(new Date('2026-01-01T07:15:00'), 22, 8), true);
+  assert.equal(isWithinQuietHours(new Date('2026-01-01T14:00:00'), 22, 8), false);
+  // Daytime quiet window 13:00 -> 15:00
+  assert.equal(isWithinQuietHours(new Date('2026-01-01T13:45:00'), 13, 15), true);
+  assert.equal(isWithinQuietHours(new Date('2026-01-01T16:00:00'), 13, 15), false);
+
+  // Suppressed decision chase stays stationary while keeping needs_input state
+  const chase = new DecisionChaseController({ durationMs: 10000 });
+  const rSup = chase.update({
+    petId: 't-sup', isNeedsInput: true, triggerToken: 1, nowMs: 1000, dt: 0.1,
+    petX: 1600, petY: 900, petSize: 96, cursor: { x: 200, y: 200 },
+    workArea: { width: 1920, height: 1040 }, suppressed: true
+  });
+  assert.equal(rSup.active, false);
+  assert.equal(rSup.phase, 'suppressed');
+  assert.equal(rSup.x, 1600);
+  assert.equal(rSup.stateOverride, 'needs_input');
+});
+
+test('C2 Quick Dispatch ls-client sends Connect HTTP+JSON CreateConversation with CSRF header', async () => {
+  // 1. Disconnected returns clean helpful error
+  const noConn = await createConversation({ address: '', csrfToken: '' }, { prompt: 'hello' });
+  assert.equal(noConn.ok, false);
+  assert.equal(noConn.reason, 'not_connected');
+
+  // 2. Connected hits mock ConversationService with exact Connect headers & body
+  let received = null;
+  const mockServer = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      received = {
+        method: req.method,
+        url: req.url,
+        proto: req.headers['connect-protocol-version'],
+        csrf: req.headers['x-antigravity-csrf-token'],
+        body: JSON.parse(raw)
+      };
+      const out = JSON.stringify({ conversation: { id: 'conv-new-123', state: { summary: 'Test task' } } });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(out);
+    });
+  });
+
+  await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+  const { port } = mockServer.address();
+  try {
+    const res = await createConversation(
+      { address: `127.0.0.1:${port}`, csrfToken: 'secret-csrf-xyz', projectId: 'proj-42' },
+      { prompt: '帮我跑一下单元测试', model: 'flash' }
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.conversationId, 'conv-new-123');
+    assert.equal(received.method, 'POST');
+    assert.equal(received.url, '/product.v1.ConversationService/CreateConversation');
+    assert.equal(received.proto, '1');
+    assert.equal(received.csrf, 'secret-csrf-xyz');
+    assert.equal(received.body.projectId, 'proj-42');
+    assert.equal(received.body.prompt[0].text, '帮我跑一下单元测试');
+  } finally {
+    mockServer.close();
+  }
 });
 
 test('TaskCoordinator cleanly distinguishes error, needs_input, canceled, and celebrate outcomes', () => {

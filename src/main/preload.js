@@ -9,7 +9,13 @@ contextBridge.exposeInMainWorld('agPetApi', {
   focusAntigravity: () => ipcRenderer.send('pet:focus-antigravity'),
   openContextMenu: (petId) => ipcRenderer.send('pet:context-menu', petId),
   openSimulator: () => ipcRenderer.send('app:open-simulator'),
+  openQuickDispatch: (anchor) => ipcRenderer.send('app:open-quick-dispatch', anchor || null),
+  closeQuickDispatch: () => ipcRenderer.send('app:close-quick-dispatch'),
   saveFreePosition: (groupId, pos) => ipcRenderer.send('pet:save-pos', { groupId, pos }),
+
+  // Quick Dispatch -> Main
+  getQuickDispatchStatus: () => ipcRenderer.invoke('dispatch:status'),
+  submitQuickDispatch: (payload) => ipcRenderer.invoke('dispatch:submit', payload),
 
   // Simulator / Settings -> Main
   getInitialState: () => ipcRenderer.invoke('app:get-state'),

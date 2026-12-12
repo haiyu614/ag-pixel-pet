@@ -13,23 +13,38 @@ const {
   nativeImage
 } = require('electron');
 
-const { DEFAULT_SETTINGS, DEFAULT_PORT, FORMATIONS, ANTI_DISTURB_MODES } = require('../shared/protocol');
+const {
+  DEFAULT_SETTINGS,
+  DEFAULT_PORT,
+  FORMATIONS,
+  ANTI_DISTURB_MODES,
+  COLOR_MODES
+} = require('../shared/protocol');
 const { PALETTES } = require('../shared/palettes');
+const { CHARACTER_LIST, CHARACTER_IDS } = require('../renderer/characters');
 const { TaskCoordinator } = require('./coordinator');
 const { LocalHttpServer, getBridgeDir } = require('./http-server');
 const { WinSensorBridge } = require('./sensor-bridge');
+const { createConversation } = require('./ls-client');
 
 const SETTINGS_PATH = path.join(getBridgeDir(), 'settings.json');
 const HOTKEY = 'Super+Alt+T';
+const VALID_SCALES = [1.5, 2, 2.5];
 
 let overlayWin = null;
 let simulatorWin = null;
+let quickDispatchWin = null;
 let tray = null;
 let coordinator = null;
 let httpServer = null;
 let sensor = null;
 let settings = { ...DEFAULT_SETTINGS };
 let freePositions = {};
+let lsBridge = {
+  address: process.env.ANTIGRAVITY_LS_ADDRESS || '',
+  csrfToken: process.env.ANTIGRAVITY_CSRF_TOKEN || '',
+  projectId: process.env.ANTIGRAVITY_PROJECT_ID || ''
+};
 let hitRects = []; // [{ x, y, w, h }] in overlay local DIP coords
 let ignoringMouse = true;
 let isDraggingOverlay = false;
@@ -42,6 +57,13 @@ function loadSettings() {
     if (fs.existsSync(SETTINGS_PATH)) {
       const data = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf8'));
       settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
+      // Normalize legacy 32x32 scale=3 cleanly into 48x48 scale=2.5 (120px)
+      if (!VALID_SCALES.includes(Number(settings.scale))) {
+        settings.scale = Number(settings.scale) > 2 ? 2.5 : 2;
+      }
+      if (!CHARACTER_IDS.includes(settings.character)) {
+        settings.character = DEFAULT_SETTINGS.character;
+      }
       freePositions = data.freePositions || {};
     }
   } catch {
@@ -184,11 +206,11 @@ function openSimulatorWindow() {
   }
 
   simulatorWin = new BrowserWindow({
-    width: 440,
-    height: 700,
-    minWidth: 380,
-    minHeight: 560,
-    title: 'Ag Pixel Pet — 设置与调试模拟器',
+    width: 470,
+    height: 760,
+    minWidth: 400,
+    minHeight: 600,
+    title: 'Ag Pixel Pet v1.1 — 设置与调试模拟器',
     autoHideMenuBar: true,
     backgroundColor: '#181c22',
     icon: buildTrayIcon(),
@@ -202,6 +224,78 @@ function openSimulatorWindow() {
   simulatorWin.loadFile(path.join(__dirname, '../renderer/simulator.html'));
   simulatorWin.on('closed', () => {
     simulatorWin = null;
+  });
+}
+
+function closeQuickDispatchWindow() {
+  if (quickDispatchWin && !quickDispatchWin.isDestroyed()) {
+    quickDispatchWin.close();
+  }
+  quickDispatchWin = null;
+}
+
+function openQuickDispatchWindow(anchor) {
+  const wa = getWorkArea();
+  const winW = 376;
+  const winH = 118;
+
+  let wx = wa.x + wa.width - winW - 28;
+  let wy = wa.y + wa.height - winH - 128;
+  if (anchor && Number.isFinite(anchor.x) && Number.isFinite(anchor.y)) {
+    wx = Math.round(wa.x + anchor.x - winW / 2);
+    wy = Math.round(wa.y + anchor.y - winH - 16);
+    if (wy < wa.y + 12) {
+      wy = Math.round(wa.y + anchor.y + (anchor.size || 96) + 14);
+    }
+  }
+  wx = Math.max(wa.x + 10, Math.min(wa.x + wa.width - winW - 10, wx));
+  wy = Math.max(wa.y + 10, Math.min(wa.y + wa.height - winH - 10, wy));
+
+  if (quickDispatchWin && !quickDispatchWin.isDestroyed()) {
+    quickDispatchWin.setBounds({ x: wx, y: wy, width: winW, height: winH });
+    quickDispatchWin.show();
+    quickDispatchWin.focus();
+    return;
+  }
+
+  quickDispatchWin = new BrowserWindow({
+    x: wx,
+    y: wy,
+    width: winW,
+    height: winH,
+    title: '快捷派发 Antigravity 任务',
+    transparent: true,
+    frame: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    hasShadow: false,
+    focusable: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+
+  quickDispatchWin.setAlwaysOnTop(true, 'screen-saver');
+  quickDispatchWin.loadFile(path.join(__dirname, '../renderer/quick-dispatch.html'));
+  quickDispatchWin.once('ready-to-show', () => {
+    if (quickDispatchWin && !quickDispatchWin.isDestroyed()) {
+      quickDispatchWin.show();
+      quickDispatchWin.focus();
+    }
+  });
+  quickDispatchWin.on('blur', () => {
+    setTimeout(() => {
+      if (quickDispatchWin && !quickDispatchWin.isDestroyed() && !quickDispatchWin.isFocused()) {
+        quickDispatchWin.close();
+      }
+    }, 120);
+  });
+  quickDispatchWin.on('closed', () => {
+    quickDispatchWin = null;
   });
 }
 
@@ -253,10 +347,62 @@ function buildContextMenuTemplate() {
       click: () => toggleVisibility()
     },
     {
+      label: '快捷派发新任务... (双击桌宠)',
+      click: () => openQuickDispatchWindow(null)
+    },
+    {
+      label: '极简专注 / 摸鱼模式（收起为角落小胶囊）',
+      type: 'checkbox',
+      checked: Boolean(settings.bossMode),
+      click: (item) => applySettingsPatch({ bossMode: item.checked })
+    },
+    {
       label: '打开设置与调试模拟器',
       click: () => openSimulatorWindow()
     },
     { type: 'separator' },
+    {
+      label: '像素角色形象 (48×48)',
+      submenu: [
+        ...CHARACTER_LIST.map((ch) => ({
+          label: `${ch.name} (${ch.en})`,
+          type: 'radio',
+          checked: settings.character === ch.id,
+          click: () => applySettingsPatch({ character: ch.id })
+        })),
+        { type: 'separator' },
+        {
+          label: '全明星并行混编（多任务自动轮换不同角色）',
+          type: 'checkbox',
+          checked: settings.allStarMix !== false,
+          click: (item) => applySettingsPatch({ allStarMix: item.checked })
+        }
+      ]
+    },
+    {
+      label: '配色模式与主题',
+      submenu: [
+        {
+          label: '角色原色模式（推荐）',
+          type: 'radio',
+          checked: settings.colorMode !== COLOR_MODES.RETRO,
+          click: () => applySettingsPatch({ colorMode: COLOR_MODES.SIGNATURE })
+        },
+        {
+          label: '复古掌机单色模式',
+          type: 'radio',
+          checked: settings.colorMode === COLOR_MODES.RETRO,
+          click: () => applySettingsPatch({ colorMode: COLOR_MODES.RETRO })
+        },
+        { type: 'separator' },
+        ...Object.values(PALETTES).map((pal) => ({
+          label: `对话框/复古主题：${pal.name}`,
+          type: 'radio',
+          checked: settings.palette === pal.id,
+          click: () => applySettingsPatch({ palette: pal.id })
+        }))
+      ]
+    },
     {
       label: '排队编队模式',
       submenu: [
@@ -286,7 +432,7 @@ function buildContextMenuTemplate() {
       ]
     },
     {
-      label: '空闲防干扰模式',
+      label: '智能防打扰设置',
       submenu: [
         {
           label: '智能混合（划过穿透 + 停留让路）',
@@ -307,27 +453,32 @@ function buildContextMenuTemplate() {
           click: () => applySettingsPatch({ antiDisturb: ANTI_DISTURB_MODES.GHOST })
         },
         {
-          label: '关闭防干扰',
+          label: '关闭鼠标避让',
           type: 'radio',
           checked: settings.antiDisturb === ANTI_DISTURB_MODES.OFF,
           click: () => applySettingsPatch({ antiDisturb: ANTI_DISTURB_MODES.OFF })
+        },
+        { type: 'separator' },
+        {
+          label: 'Antigravity 在前台时自动静默（不追鼠标/不响音）',
+          type: 'checkbox',
+          checked: settings.suppressWhenFocused !== false,
+          click: (item) => applySettingsPatch({ suppressWhenFocused: item.checked })
+        },
+        {
+          label: `夜间勿扰时段 (${settings.quietHoursStart}:00-${settings.quietHoursEnd}:00)`,
+          type: 'checkbox',
+          checked: Boolean(settings.quietHoursEnabled),
+          click: (item) => applySettingsPatch({ quietHoursEnabled: item.checked })
         }
       ]
     },
     {
-      label: '复古像素色板',
-      submenu: Object.values(PALETTES).map((pal) => ({
-        label: pal.name,
-        type: 'radio',
-        checked: settings.palette === pal.id,
-        click: () => applySettingsPatch({ palette: pal.id })
-      }))
-    },
-    {
-      label: '像素缩放',
+      label: '像素缩放 (48×48)',
       submenu: [
-        { label: '2x 标准 (64px)', type: 'radio', checked: settings.scale === 2, click: () => applySettingsPatch({ scale: 2 }) },
-        { label: '3x 大号 (96px)', type: 'radio', checked: settings.scale === 3, click: () => applySettingsPatch({ scale: 3 }) }
+        { label: '1.5x 紧凑 (72px)', type: 'radio', checked: Number(settings.scale) === 1.5, click: () => applySettingsPatch({ scale: 1.5 }) },
+        { label: '2x 标准 (96px)', type: 'radio', checked: Number(settings.scale) === 2, click: () => applySettingsPatch({ scale: 2 }) },
+        { label: '2.5x 大号 (120px)', type: 'radio', checked: Number(settings.scale) === 2.5, click: () => applySettingsPatch({ scale: 2.5 }) }
       ]
     },
     { type: 'separator' },
@@ -448,6 +599,27 @@ async function handleControlRequest(body) {
     case 'open-simulator':
       openSimulatorWindow();
       return { opened: true };
+    case 'quick-dispatch':
+      openQuickDispatchWindow(null);
+      return { opened: true, lsConnected: Boolean(lsBridge.address && lsBridge.csrfToken) };
+    case 'character':
+      if (CHARACTER_IDS.includes(val)) applySettingsPatch({ character: val });
+      return { character: settings.character };
+    case 'allStarMix':
+      applySettingsPatch({ allStarMix: val === true || val === 'true' });
+      return { allStarMix: settings.allStarMix };
+    case 'colorMode':
+      if (val === COLOR_MODES.SIGNATURE || val === COLOR_MODES.RETRO) applySettingsPatch({ colorMode: val });
+      return { colorMode: settings.colorMode };
+    case 'bossMode':
+      applySettingsPatch({ bossMode: val === true || val === 'true' });
+      return { bossMode: settings.bossMode };
+    case 'suppressWhenFocused':
+      applySettingsPatch({ suppressWhenFocused: val === true || val === 'true' });
+      return { suppressWhenFocused: settings.suppressWhenFocused };
+    case 'quietHoursEnabled':
+      applySettingsPatch({ quietHoursEnabled: val === true || val === 'true' });
+      return { quietHoursEnabled: settings.quietHoursEnabled };
     case 'palette':
       if (PALETTES[val]) applySettingsPatch({ palette: val });
       return { palette: settings.palette };
@@ -457,9 +629,14 @@ async function handleControlRequest(body) {
     case 'antiDisturb':
       if (Object.values(ANTI_DISTURB_MODES).includes(val)) applySettingsPatch({ antiDisturb: val });
       return { antiDisturb: settings.antiDisturb };
-    case 'scale':
-      if (Number(val) === 2 || Number(val) === 3) applySettingsPatch({ scale: Number(val) });
+    case 'scale': {
+      const n = Number(val);
+      if (VALID_SCALES.includes(n)) applySettingsPatch({ scale: n });
       return { scale: settings.scale };
+    }
+    case 'poke':
+      broadcast('pet:cue', { type: 'poke', id: String(val || '__home__') });
+      return { poked: true };
     case 'sound':
       applySettingsPatch({ soundEnabled: val === true || val === 'true' });
       return { soundEnabled: settings.soundEnabled };
@@ -504,6 +681,25 @@ function registerIpc() {
   });
 
   ipcMain.on('app:open-simulator', () => openSimulatorWindow());
+  ipcMain.on('app:open-quick-dispatch', (_e, anchor) => openQuickDispatchWindow(anchor));
+  ipcMain.on('app:close-quick-dispatch', () => closeQuickDispatchWindow());
+
+  ipcMain.handle('dispatch:status', () => ({
+    connected: Boolean(lsBridge.address && lsBridge.csrfToken),
+    hasProject: Boolean(lsBridge.projectId)
+  }));
+
+  ipcMain.handle('dispatch:submit', async (_e, payload) => {
+    const res = await createConversation(lsBridge, payload || {});
+    if (res.ok) {
+      broadcast('pet:cue', {
+        type: 'dispatched',
+        conversationId: res.conversationId,
+        prompt: String((payload && payload.prompt) || '').slice(0, 26)
+      });
+    }
+    return res;
+  });
 
   ipcMain.on('pet:save-pos', (_e, data) => {
     if (data && data.groupId && data.pos) {
@@ -570,6 +766,16 @@ if (!gotLock) {
       port: DEFAULT_PORT,
       coordinator,
       onControl: handleControlRequest,
+      onLsBridge: (info) => {
+        if (info && info.address && info.csrfToken) {
+          lsBridge = {
+            address: String(info.address),
+            csrfToken: String(info.csrfToken),
+            projectId: String(info.projectId || lsBridge.projectId || '')
+          };
+        }
+      },
+      getLsConnected: () => Boolean(lsBridge.address && lsBridge.csrfToken),
       getSettings: () => settings
     });
     try {

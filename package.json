@@ -1,6 +1,6 @@
 {
   "name": "ag-pixel-pet",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Retro Tamagotchi / GameBoy pixel desktop pet for Google Antigravity with multi-task splitting, subagent grouping, live Plan progress dialogs, and smart idle anti-disturbance.",
   "main": "src/main/index.js",
   "scripts": {

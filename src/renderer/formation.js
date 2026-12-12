@@ -55,10 +55,10 @@ function computeFormationTargets(params) {
     freePositions = {} // { [groupId or petId]: { x, y } }
   } = params;
 
-  const mainSize = 32 * scale;
+  const mainSize = Math.round(48 * scale);
   const subSize = Math.round(mainSize * 0.72);
-  const subGap = Math.max(4, Math.round(scale * 2.5));
-  const groupGap = Math.max(18, Math.round(scale * 11));
+  const subGap = Math.max(4, Math.round(scale * 3));
+  const groupGap = Math.max(18, Math.round(scale * 12));
   const bottomPad = 10;
   const rightPad = 18;
   const alertStep = Math.round(mainSize * 0.34);

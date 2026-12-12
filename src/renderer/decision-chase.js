@@ -75,7 +75,8 @@ class DecisionChaseController {
       petSize,
       cursor,
       workArea,
-      slotIndex = 0
+      slotIndex = 0,
+      suppressed = false
     } = params;
 
     if (!isNeedsInput) {
@@ -87,6 +88,18 @@ class DecisionChaseController {
         y: petY,
         facing: 1,
         stateOverride: null,
+        remainingMs: 0
+      };
+    }
+
+    if (suppressed) {
+      return {
+        active: false,
+        phase: 'suppressed',
+        x: petX,
+        y: petY,
+        facing: 1,
+        stateOverride: 'needs_input',
         remainingMs: 0
       };
     }

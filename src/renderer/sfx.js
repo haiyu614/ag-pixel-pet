@@ -84,6 +84,12 @@ class RetroSfx {
     this.playTone(587.33, 0.00, 0.075, 'square', 0.045);
     this.playTone(880.00, 0.085, 0.12, 'square', 0.045);
   }
+
+  poke() {
+    // Cute retro 8-bit happy squeak / hop chirp on poke!
+    this.playTone(659.25, 0.00, 0.045, 'square', 0.036);
+    this.playTone(987.77, 0.045, 0.075, 'square', 0.036);
+  }
 }
 
 if (typeof module !== 'undefined' && module.exports) {

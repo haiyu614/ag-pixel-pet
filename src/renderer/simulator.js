@@ -4,6 +4,7 @@
   let settings = {};
   let snapshot = { topTaskCount: 0, subagentCount: 0, groups: [] };
   let simTypingOn = false;
+  let simFastTypingOn = false;
   let simPlanStepIdx = 0;
   let simParallelCounter = 1;
   let simSubCounter = 0;
@@ -12,10 +13,10 @@
 
   const SAMPLE_STEPS = [
     '分析需求与梳理架构',
-    '编写 32×32 像素精灵与动画',
-    '实现多宠物分层排队编队',
-    '接入 Antigravity Hook 与 Plan 同步',
-    '运行端到端测试并验收'
+    '绘制 48×48 高清像素角色与动画',
+    '实现全明星并行编队与智能防打扰',
+    '接入 Antigravity Hook 与双击快捷派活',
+    '运行端到端测试并发布更新'
   ];
 
   function renderState() {
@@ -23,8 +24,14 @@
     document.getElementById('stat-sub').textContent = String(snapshot.subagentCount || 0);
 
     const visBtn = document.getElementById('btn-toggle-vis');
-    visBtn.textContent = settings.visible === false ? '显示桌宠' : '隐藏桌宠';
+    visBtn.textContent = settings.visible === false ? '显示' : '隐藏';
 
+    document.querySelectorAll('[data-character]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.character === (settings.character || 'uglycat'));
+    });
+    document.querySelectorAll('[data-colormode]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.colormode === (settings.colorMode || 'signature'));
+    });
     document.querySelectorAll('[data-palette]').forEach((b) => {
       b.classList.toggle('active', b.dataset.palette === settings.palette);
     });
@@ -38,6 +45,10 @@
       b.classList.toggle('active', Number(b.dataset.scale) === Number(settings.scale));
     });
 
+    document.getElementById('chk-allstar').checked = settings.allStarMix !== false;
+    document.getElementById('chk-boss').checked = Boolean(settings.bossMode);
+    document.getElementById('chk-focus-suppress').checked = settings.suppressWhenFocused !== false;
+    document.getElementById('chk-quiet-hours').checked = Boolean(settings.quietHoursEnabled);
     document.getElementById('chk-typing').checked = settings.typingSensor !== false;
     document.getElementById('chk-sound').checked = Boolean(settings.soundEnabled);
   }
@@ -50,6 +61,12 @@
   }
 
   // Settings controls
+  document.querySelectorAll('[data-character]').forEach((b) => {
+    b.addEventListener('click', () => window.agPetApi.updateSettings({ character: b.dataset.character }));
+  });
+  document.querySelectorAll('[data-colormode]').forEach((b) => {
+    b.addEventListener('click', () => window.agPetApi.updateSettings({ colorMode: b.dataset.colormode }));
+  });
   document.querySelectorAll('[data-palette]').forEach((b) => {
     b.addEventListener('click', () => window.agPetApi.updateSettings({ palette: b.dataset.palette }));
   });
@@ -62,6 +79,18 @@
   document.querySelectorAll('[data-scale]').forEach((b) => {
     b.addEventListener('click', () => window.agPetApi.updateSettings({ scale: Number(b.dataset.scale) }));
   });
+  document.getElementById('chk-allstar').addEventListener('change', (e) => {
+    window.agPetApi.updateSettings({ allStarMix: e.target.checked });
+  });
+  document.getElementById('chk-boss').addEventListener('change', (e) => {
+    window.agPetApi.updateSettings({ bossMode: e.target.checked });
+  });
+  document.getElementById('chk-focus-suppress').addEventListener('change', (e) => {
+    window.agPetApi.updateSettings({ suppressWhenFocused: e.target.checked });
+  });
+  document.getElementById('chk-quiet-hours').addEventListener('change', (e) => {
+    window.agPetApi.updateSettings({ quietHoursEnabled: e.target.checked });
+  });
   document.getElementById('chk-typing').addEventListener('change', (e) => {
     window.agPetApi.updateSettings({ typingSensor: e.target.checked });
   });
@@ -71,6 +100,9 @@
   document.getElementById('btn-toggle-vis').addEventListener('click', () => {
     window.agPetApi.updateSettings({ visible: settings.visible === false });
   });
+  document.getElementById('btn-quick-dispatch').addEventListener('click', () => {
+    window.agPetApi.openQuickDispatch(null);
+  });
 
   // Simulator buttons
   document.getElementById('btn-sim-plan').addEventListener('click', async () => {
@@ -78,12 +110,12 @@
     await window.agPetApi.sendSimEvent({
       hookEventName: 'PreInvocation',
       conversationId: 'sim-task-1',
-      title: '开发复古像素桌宠系统'
+      title: '开发 Ag Pixel Pet v1.1'
     });
     await window.agPetApi.sendSimEvent({
       hookEventName: 'PreToolUse',
       conversationId: 'sim-task-1',
-      title: '开发复古像素桌宠系统',
+      title: '开发 Ag Pixel Pet v1.1',
       toolCall: {
         name: 'update_steps',
         args: { steps: buildStepsPayload(0) }
@@ -106,7 +138,7 @@
     await window.agPetApi.sendSimEvent({
       hookEventName: 'PreToolUse',
       conversationId: 'sim-task-1',
-      title: '开发复古像素桌宠系统',
+      title: '开发 Ag Pixel Pet v1.1',
       toolCall: {
         name: 'update_steps',
         args: { steps: buildStepsPayload(simPlanStepIdx) }
@@ -121,7 +153,7 @@
     await window.agPetApi.sendSimEvent({
       hookEventName: 'PreToolUse',
       conversationId: 'sim-task-1',
-      title: '开发复古像素桌宠系统',
+      title: '开发 Ag Pixel Pet v1.1',
       subagentId: `sim-sub-${simSubCounter}`,
       toolCall: {
         id: `sub-${simSubCounter}`,
@@ -165,12 +197,27 @@
     });
   });
 
+  function syncTypingButtons() {
+    const b1 = document.getElementById('btn-sim-typing');
+    const b2 = document.getElementById('btn-sim-fast-typing');
+    b1.textContent = simTypingOn ? '5. 模拟打字聆听 (开)' : '5. 模拟打字聆听 (关)';
+    b1.classList.toggle('active', simTypingOn);
+    b2.textContent = simFastTypingOn ? '6. 高速狂打字彩蛋 (开)' : '6. 高速狂打字彩蛋 (关)';
+    b2.classList.toggle('active', simFastTypingOn);
+  }
+
   document.getElementById('btn-sim-typing').addEventListener('click', async () => {
     simTypingOn = !simTypingOn;
-    const btn = document.getElementById('btn-sim-typing');
-    btn.textContent = simTypingOn ? '5. 模拟打字聆听 (开)' : '5. 模拟打字聆听 (关)';
-    btn.classList.toggle('active', simTypingOn);
-    await window.agPetApi.setSimTyping(simTypingOn, 5.2);
+    if (simTypingOn) simFastTypingOn = false;
+    syncTypingButtons();
+    await window.agPetApi.setSimTyping(simTypingOn, 3.2);
+  });
+
+  document.getElementById('btn-sim-fast-typing').addEventListener('click', async () => {
+    simFastTypingOn = !simFastTypingOn;
+    if (simFastTypingOn) simTypingOn = false;
+    syncTypingButtons();
+    await window.agPetApi.setSimTyping(simFastTypingOn, 6.8);
   });
 
   document.getElementById('btn-sim-decision').addEventListener('click', async () => {
@@ -201,7 +248,7 @@
 
   document.getElementById('btn-sim-cancel').addEventListener('click', async () => {
     const activeGroups = (snapshot.groups || []).filter((g) => !g.pet.isHome);
-    let targetId = activeGroups.length > 0 ? activeGroups[activeGroups.length - 1].id : 'sim-task-1';
+    const targetId = activeGroups.length > 0 ? activeGroups[activeGroups.length - 1].id : 'sim-task-1';
     if (activeGroups.length === 0) {
       await window.agPetApi.sendSimEvent({
         hookEventName: 'PreInvocation',
@@ -221,7 +268,7 @@
     const activeGroups = (snapshot.groups || []).filter((g) => !g.pet.isHome);
     const targetId = activeGroups.length > 0 ? activeGroups[0].id : 'sim-task-1';
     const tools = [
-      { name: 'edit_file', args: { Path: 'src/sprites.js' } },
+      { name: 'edit_file', args: { Path: 'src/characters.js' } },
       { name: 'run_command', args: { toolSummary: '运行构建测试' } },
       { name: 'read_file', args: { Path: 'design_plan.md' } },
       { name: 'update_focus', args: { focus: '深度思考架构细节' } }
@@ -234,9 +281,13 @@
     });
   });
 
+  document.getElementById('btn-sim-poke').addEventListener('click', async () => {
+    await window.agPetApi.controlApp('poke', '__home__');
+  });
+
   document.getElementById('btn-sim-complete').addEventListener('click', async () => {
     const activeGroups = (snapshot.groups || []).filter((g) => !g.pet.isHome);
-    let targetId = activeGroups.length > 0 ? activeGroups[activeGroups.length - 1].id : 'sim-task-1';
+    const targetId = activeGroups.length > 0 ? activeGroups[activeGroups.length - 1].id : 'sim-task-1';
     if (activeGroups.length === 0) {
       await window.agPetApi.sendSimEvent({
         hookEventName: 'PreInvocation',
@@ -253,15 +304,21 @@
   });
 
   document.getElementById('btn-sim-rest').addEventListener('click', async () => {
+    simTypingOn = false;
+    simFastTypingOn = false;
+    syncTypingButtons();
     await window.agPetApi.setSimTyping(false, 0);
     await window.agPetApi.sendSimEvent({ hookEventName: 'sim:reset' });
     const modes = ['peekaboo', 'nap'];
     const mode = modes[simRestToggle++ % modes.length];
-    document.getElementById('btn-sim-rest').textContent = mode === 'peekaboo' ? '11. 当前: 躲猫猫 (点切睡觉)' : '11. 当前: 睡觉 (点切躲猫猫)';
+    document.getElementById('btn-sim-rest').textContent = mode === 'peekaboo' ? '13. 当前: 躲猫猫 (点切睡觉)' : '13. 当前: 睡觉 (点切躲猫猫)';
     await window.agPetApi.previewIdleMode(mode);
   });
 
   document.getElementById('btn-sim-edge').addEventListener('click', async () => {
+    simTypingOn = false;
+    simFastTypingOn = false;
+    syncTypingButtons();
     await window.agPetApi.setSimTyping(false, 0);
     await window.agPetApi.sendSimEvent({ hookEventName: 'sim:reset' });
     await window.agPetApi.previewIdleMode('edge_peek');
@@ -269,13 +326,12 @@
 
   document.getElementById('btn-sim-reset').addEventListener('click', async () => {
     simTypingOn = false;
+    simFastTypingOn = false;
     simPlanStepIdx = 0;
     simParallelCounter = 1;
     simSubCounter = 0;
-    const btn = document.getElementById('btn-sim-typing');
-    btn.textContent = '5. 模拟打字聆听 (关)';
-    btn.classList.remove('active');
-    document.getElementById('btn-sim-rest').textContent = '11. 预览睡觉 / 躲猫猫';
+    syncTypingButtons();
+    document.getElementById('btn-sim-rest').textContent = '13. 预览睡觉 / 躲猫猫';
     await window.agPetApi.setSimTyping(false, 0);
     await window.agPetApi.sendSimEvent({ hookEventName: 'sim:reset' });
     await window.agPetApi.previewIdleMode('wake');

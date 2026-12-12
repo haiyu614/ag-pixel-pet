@@ -4,8 +4,13 @@
   const canvas = document.getElementById('canvas');
   const ctx = canvas.getContext('2d');
   const uiLayer = document.getElementById('ui-layer');
+  const bossPipEl = document.getElementById('boss-pip');
+  const bossDotEl = document.getElementById('boss-dot');
+  const bossLabelEl = document.getElementById('boss-label');
 
+  const { isWithinQuietHours } = window.AgProtocol;
   const { getPalette, getTaskPalette } = window.AgPalettes;
+  const { GRID, resolveCharacterForTask, resolvePetPalette } = window.AgCharacters;
   const { buildSpriteBuffer, renderSpriteToContext, PixelParticleSystem } = window.AgSprites;
   const { computeFormationTargets } = window.AgFormation;
   const AntiDisturbController = window.AntiDisturbController;
@@ -19,12 +24,30 @@
   const decisionChase = new DecisionChaseController({ durationMs: 10000 });
   const sfx = new RetroSfx();
 
+  const POKE_LINES = {
+    uglycat: ['嘟嘟—飙车出发!', '别戳本喵啦~', '方向盘焊死了!'],
+    derpfrog: ['哈哈哈别挠痒!', '呱呱—随时待命!', '摸鱼被发现了!'],
+    ferris: ['咔嚓咔嚓! 零成本!', '安全无惧并发!', '小螃蟹来加油!'],
+    gopher: ['go func() 启动!', '简洁就是力量!', '收到信号啦!'],
+    dino: ['嗷呜—全速奔跑!', '离线也能狂奔!', '跳过所有 Bug!'],
+    capy: ['情绪稳定中...', '头顶橘子别掉啦', '慢慢来不着急~'],
+    bitbun: ['滴嘟—能量满满!', '双击我可以派活哦', '随时陪你写代码!']
+  };
+
   let workArea = { width: window.innerWidth, height: window.innerHeight };
   let settings = {
+    character: 'uglycat',
+    allStarMix: true,
+    colorMode: 'signature',
     palette: 'dmg',
     scale: 2,
     formation: 'bottom_lineup',
     antiDisturb: 'hybrid',
+    suppressWhenFocused: true,
+    bossMode: false,
+    quietHoursEnabled: false,
+    quietHoursStart: 22,
+    quietHoursEnd: 8,
     typingSensor: true,
     soundEnabled: false,
     maxVisibleGroups: 5
@@ -46,7 +69,7 @@
     fullscreen: false
   };
 
-  // Smooth visual entity positions: id -> { x, y, size, opacity, clickThrough, stateOverride, edgeSide, facing, isSubagent, parentId }
+  // Smooth visual entity positions: id -> { x, y, size, opacity, clickThrough, ... }
   const entities = new Map();
   let lastFormationResult = { targets: {}, groupBounds: [], overflowBadge: null, overflowGroups: [] };
 
@@ -54,12 +77,44 @@
   let hoveredPetId = null;
   let expandedPetId = null;
   let overflowDrawerOpen = false;
-  let dragState = null; // { petId, groupId, offsetX, offsetY, startX, startY, moved }
+  let dragState = null;
+  let lastClickInfo = { petId: null, timeMs: 0 };
 
-  // Cached DOM bubble elements keyed by petId (to avoid tearing down DOM at 60fps!)
+  // Living micro-interaction state (A2 poke + dispatch toast + calm idle tea)
+  const pokeMap = new Map(); // petId -> { untilMs, text }
+  let pokeCounter = 0;
+
+  // Cached DOM bubble elements keyed by petId
   const bubbleDomCache = new Map();
   let overflowDrawerEl = null;
   let lastHitSignature = '';
+
+  function isQuietSuppressed() {
+    if (settings.bossMode) return true;
+    if (settings.suppressWhenFocused !== false && telemetry.fgAntigravity) return true;
+    if (settings.quietHoursEnabled && isWithinQuietHours(new Date(), settings.quietHoursStart, settings.quietHoursEnd)) {
+      return true;
+    }
+    return false;
+  }
+
+  function triggerPoke(petId, customText) {
+    const now = Date.now();
+    const ent = entities.get(petId);
+    const charId = ent ? ent.character : resolveCharacterForTask(settings, 0);
+    const lines = POKE_LINES[charId] || POKE_LINES.bitbun;
+    const text = customText || lines[pokeCounter++ % lines.length];
+    pokeMap.set(petId, { untilMs: now + 1750, text });
+    idleBehavior.markActivity(now);
+
+    if (ent) {
+      const basePal = getPalette(settings.palette);
+      const taskPal = getTaskPalette(settings.palette, ent.taskNumber);
+      const pal = resolvePetPalette(basePal, taskPal, charId, settings.colorMode);
+      particles.emitPoke(ent.x + ent.size / 2, ent.y + ent.size * 0.25, 10, pal);
+    }
+    if (!isQuietSuppressed()) sfx.poke();
+  }
 
   function applyPaletteVars(styleTarget, pal) {
     styleTarget.setProperty('--ui-bg', pal.ui.bg);
@@ -110,7 +165,18 @@
     return `${m}m${s}s`;
   }
 
-  function getCompactPlanSummary(pet) {
+  function getCompactPlanSummary(pet, ent) {
+    const poke = pokeMap.get(pet.id);
+    if (poke && poke.untilMs > Date.now()) {
+      return { hasPlan: false, counter: '', text: poke.text };
+    }
+    if (pet.isHome && ent && ent.effectiveState === 'listening') {
+      return {
+        hasPlan: false,
+        counter: '',
+        text: telemetry.typingRate >= 5.0 ? '手速爆表!! 正在狂记...' : '正在认真聆听...'
+      };
+    }
     const steps = pet.steps || [];
     if (steps.length > 0) {
       const doneCount = steps.filter((s) => s.status === 'done').length;
@@ -127,7 +193,7 @@
     return {
       hasPlan: false,
       counter: '',
-      text: pet.currentLabel || pet.focus || (pet.state === 'listening' ? '正在认真聆听...' : '')
+      text: pet.currentLabel || pet.focus || ''
     };
   }
 
@@ -139,8 +205,8 @@
       .replace(/"/g, '&quot;');
   }
 
-  function buildBubbleHtml(pet, expanded) {
-    const summary = getCompactPlanSummary(pet);
+  function buildBubbleHtml(pet, ent, expanded) {
+    const summary = getCompactPlanSummary(pet, ent);
     const steps = pet.steps || [];
     const isErr = pet.state === 'error' || (pet.state === 'alert' && pet.isError);
     const isDecision = pet.state === 'needs_input' || pet.needsInput;
@@ -148,7 +214,7 @@
     const baseTag = pet.badge || (pet.isHome ? 'PET' : '#1');
     const tagLabel = isErr ? `${baseTag} ✕` : (isDecision ? `${baseTag} ?` : baseTag);
 
-    const progressHtml = steps.length > 0
+    const progressHtml = steps.length > 0 && !pet.isHome
       ? `<div class="pixel-progress">${steps.map((s) => {
           const cls = s.status === 'done' ? 'done'
             : s.status === 'in_progress' ? 'active'
@@ -168,7 +234,6 @@
       `;
     }
 
-    // Expanded Plan Checklist Card
     const elapsed = pet.createdAt ? formatDuration(Date.now() - pet.createdAt) : '';
     const subInfo = pet.subagentCount > 0 ? `子代理 ×${pet.subagentCount}` : (pet.isSubagent ? '子代理分身' : '主任务');
     const stepsHtml = steps.length > 0
@@ -199,21 +264,33 @@
       ${bgHtml}
       <div class="plan-actions">
         <button class="pixel-btn" data-action="focus">切回 Antigravity ↗</button>
+        <button class="pixel-btn ghost" data-action="dispatch">新任务 +</button>
         <button class="pixel-btn ghost" data-action="close">收起</button>
       </div>
     `;
   }
 
+  function clearAllBubbles() {
+    for (const el of bubbleDomCache.values()) el.remove();
+    bubbleDomCache.clear();
+    if (overflowDrawerEl) {
+      overflowDrawerEl.remove();
+      overflowDrawerEl = null;
+    }
+  }
+
   function syncBubbleDom(visibleList) {
     const activeIds = new Set();
     const isMulti = visibleList.length > 1;
+    const now = Date.now();
 
-    // Decide which pets should show bubbles (anti-overlap in queue mode!)
     for (let i = 0; i < visibleList.length; i++) {
       const { pet } = visibleList[i];
       const ent = entities.get(pet.id);
       if (!ent) continue;
 
+      const poke = pokeMap.get(pet.id);
+      const isPoked = Boolean(poke && poke.untilMs > now);
       const isExpanded = expandedPetId === pet.id || hoveredPetId === pet.id;
       const isErr = pet.state === 'error' || (pet.state === 'alert' && pet.isError);
       const isDecision = pet.state === 'needs_input' || pet.needsInput || ent.effectiveState === 'chase';
@@ -223,8 +300,8 @@
 
       let shouldShow = false;
       if (pet.isHome) {
-        shouldShow = isHomeListening;
-      } else if (isExpanded || isAlert || pet.state === 'celebrate' || pet.state === 'canceled') {
+        shouldShow = isHomeListening || isPoked;
+      } else if (isExpanded || isAlert || isPoked || pet.state === 'celebrate' || pet.state === 'canceled') {
         shouldShow = true;
       } else if (!isMulti) {
         shouldShow = true;
@@ -254,6 +331,9 @@
             const act = btn.dataset.action;
             if (act === 'focus') {
               window.agPetApi.focusAntigravity();
+            } else if (act === 'dispatch') {
+              const eCur = entities.get(pet.id);
+              window.agPetApi.openQuickDispatch(eCur ? { x: eCur.x + eCur.size / 2, y: eCur.y, size: eCur.size } : null);
             } else if (act === 'close') {
               expandedPetId = null;
               hoveredPetId = null;
@@ -271,20 +351,18 @@
       const nextClass = `pixel-bubble${wantExpanded ? ' plan-card' : ''}${isErr ? ' alert-mode' : (isDecision ? ' decision-mode' : '')}`;
       if (el.className !== nextClass) el.className = nextClass;
 
-      // Tint each task's Plan bubble to match its Tamagotchi color family
       const petPal = getTaskPalette(settings.palette, pet.taskNumber);
       if (el._lastPalId !== petPal.id) {
         applyPaletteVars(el.style, petPal);
         el._lastPalId = petPal.id;
       }
 
-      const html = buildBubbleHtml(pet, wantExpanded);
+      const html = buildBubbleHtml(pet, ent, wantExpanded);
       if (el._lastHtml !== html) {
         el.innerHTML = html;
         el._lastHtml = html;
       }
 
-      // Position above the pet by default; flip below if pet is parked near the top of the screen
       const rect = el.getBoundingClientRect();
       const bw = rect.width || (wantExpanded ? 240 : 168);
       const bh = rect.height || (wantExpanded ? 140 : 40);
@@ -301,7 +379,6 @@
       el.style.top = `${Math.round(top)}px`;
     }
 
-    // Remove stale bubbles
     for (const [id, el] of bubbleDomCache.entries()) {
       if (!activeIds.has(id)) {
         el.remove();
@@ -324,7 +401,7 @@
           <button class="pixel-btn ghost" data-close-overflow="1" style="padding:1px 5px;">×</button>
         </div>
         ${overflowGroups.map((g) => {
-          const s = getCompactPlanSummary(g.pet);
+          const s = getCompactPlanSummary(g.pet, null);
           const gPal = getTaskPalette(settings.palette, g.taskNumber);
           return `<div class="overflow-item" data-focus-overflow="1">
             <span><span class="bubble-tag" style="background:${gPal.ui.badgeBg};color:${gPal.ui.badgeText};">#${g.taskNumber}</span> ${escapeHtml(g.pet.title)}</span>
@@ -362,9 +439,54 @@
     }
   }
 
-  /**
-   * Draw crisp pixel badge (#1, 1a, [PIN], +N) directly on canvas.
-   */
+  function updateBossPip() {
+    if (!settings.bossMode) {
+      bossPipEl.classList.remove('visible');
+      return false;
+    }
+
+    bossPipEl.classList.add('visible');
+    const groups = (snapshot.groups || []).filter((g) => !g.pet.isHome);
+    const hasErr = groups.some((g) => g.pet.state === 'error' || g.pet.isError);
+    const hasDecision = groups.some((g) => g.pet.state === 'needs_input' || g.pet.needsInput);
+    const topCount = snapshot.topTaskCount || 0;
+
+    if (hasErr) {
+      bossDotEl.className = 'boss-dot alert';
+      bossLabelEl.textContent = `任务异常 (${topCount})`;
+    } else if (hasDecision) {
+      bossDotEl.className = 'boss-dot alert';
+      bossLabelEl.textContent = `待决策? (${topCount})`;
+    } else if (topCount > 0) {
+      bossDotEl.className = 'boss-dot active';
+      bossLabelEl.textContent = `执行中 ×${topCount}`;
+    } else {
+      bossDotEl.className = 'boss-dot';
+      bossLabelEl.textContent = 'PET 极简';
+    }
+
+    const r = bossPipEl.getBoundingClientRect();
+    const rects = r.width > 0
+      ? [{ x: Math.round(r.left - 2), y: Math.round(r.top - 2), w: Math.round(r.width + 4), h: Math.round(r.height + 4) }]
+      : [];
+    const sig = rects.map((rc) => `${rc.x},${rc.y},${rc.w},${rc.h}`).join('|');
+    if (sig !== lastHitSignature) {
+      lastHitSignature = sig;
+      window.agPetApi.reportHitRects(rects);
+    }
+    return true;
+  }
+
+  bossPipEl.addEventListener('click', (e) => {
+    e.stopPropagation();
+    window.agPetApi.updateSettings({ bossMode: false });
+  });
+  bossPipEl.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    window.agPetApi.openContextMenu(null);
+  });
+
   function drawPixelPill(text, cx, bottomY, bgColor, textColor, borderColor) {
     ctx.save();
     ctx.font = 'bold 10px Consolas, "Courier New", monospace';
@@ -385,9 +507,6 @@
     ctx.restore();
   }
 
-  /**
-   * Collect exact interactive screen hitboxes and push to Main process for OS-level click-through.
-   */
   function syncHitRects(visibleList) {
     const rects = [];
     for (let i = 0; i < visibleList.length; i++) {
@@ -426,7 +545,6 @@
     }
   }
 
-  // Hit-testing helper for pointer events on canvas pets
   function hitTestPet(mx, my) {
     const visibleList = getAllVisiblePets();
     for (let i = visibleList.length - 1; i >= 0; i--) {
@@ -447,39 +565,50 @@
     return mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h;
   }
 
-  // Pointer interactions on overlay window
   function finishDrag() {
     if (!dragState) return;
     const ds = dragState;
     dragState = null;
     window.agPetApi.setDragging(false);
     document.body.style.cursor = 'default';
+
     if (ds.moved) {
       const ent = entities.get(ds.petId);
       if (ent) {
         freePositions[ds.posKey] = { x: ent.x, y: ent.y };
         window.agPetApi.saveFreePosition(ds.posKey, { x: ent.x, y: ent.y });
-        // Keep idle home spot synced when dragging the sole active top-level task
         if (!ds.isSubagent && ds.posKey !== '__home__' && snapshot.topTaskCount === 1) {
           freePositions['__home__'] = { x: ent.x, y: ent.y };
           window.agPetApi.saveFreePosition('__home__', { x: ent.x, y: ent.y });
         }
         idleBehavior.markActivity(Date.now());
       }
+      return;
+    }
+
+    // Detect double-click on any pet -> C2 Quick Task Dispatch!
+    const now = Date.now();
+    const ent = entities.get(ds.petId);
+    const isDoubleClick = lastClickInfo.petId === ds.petId && (now - lastClickInfo.timeMs) <= 340;
+    if (isDoubleClick) {
+      lastClickInfo = { petId: null, timeMs: 0 };
+      window.agPetApi.openQuickDispatch(ent ? { x: ent.x + ent.size / 2, y: ent.y, size: ent.size } : null);
+      return;
+    }
+    lastClickInfo = { petId: ds.petId, timeMs: now };
+
+    // Single click: idle pet -> cute Poke reaction (A2); active task pet -> toggle Plan card & focus Antigravity
+    idleBehavior.markActivity(now);
+    if (ds.petId === '__home__') {
+      triggerPoke('__home__');
     } else {
-      // Treated as a click on pet — wake up & focus Antigravity
-      idleBehavior.markActivity(Date.now());
-      const ent = entities.get(ds.petId);
-      if (ent && ds.petId === '__home__') {
-        window.agPetApi.focusAntigravity();
-      } else {
-        expandedPetId = (expandedPetId === ds.petId) ? null : ds.petId;
-        window.agPetApi.focusAntigravity();
-      }
+      expandedPetId = (expandedPetId === ds.petId) ? null : ds.petId;
+      window.agPetApi.focusAntigravity();
     }
   }
 
   window.addEventListener('mousemove', (e) => {
+    if (settings.bossMode) return;
     if (dragState) {
       if ((e.buttons & 1) === 0) {
         finishDrag();
@@ -492,7 +621,6 @@
       }
       const ent = entities.get(dragState.petId);
       if (ent) {
-        // Allow dragging seamlessly anywhere across the entire desktop workArea (0..width, 0..height)
         ent.x = Math.max(0, Math.min(workArea.width - ent.size, nx));
         ent.y = Math.max(0, Math.min(workArea.height - ent.size, ny));
         freePositions[dragState.posKey] = { x: ent.x, y: ent.y };
@@ -511,7 +639,8 @@
   });
 
   window.addEventListener('mousedown', (e) => {
-    if (e.target.closest('.pixel-bubble') || e.target.closest('.overflow-drawer')) return;
+    if (settings.bossMode) return;
+    if (e.target.closest('.pixel-bubble') || e.target.closest('.overflow-drawer') || e.target.closest('.boss-pip')) return;
 
     if (e.button === 2) {
       const hit = hitTestPet(e.clientX, e.clientY);
@@ -533,7 +662,6 @@
       return;
     }
 
-    // Any pet (active task, subagent, or idle companion) can be dragged anywhere on screen!
     decisionChase.dismiss(hit.pet.id);
     dragState = {
       petId: hit.pet.id,
@@ -571,8 +699,23 @@
     lastFrameMs = nowMs;
     animClock += dt;
 
+    // D1 Minimal Boss Mode: render ONLY compact status pill & keep rest of screen 100% clear
+    if (updateBossPip()) {
+      ctx.clearRect(0, 0, workArea.width, workArea.height);
+      clearAllBubbles();
+      requestAnimationFrame(tick);
+      return;
+    }
+
     const pal = getPalette(settings.palette);
     const visibleList = getAllVisiblePets();
+    const quietNow = isQuietSuppressed();
+    const nowWallMs = Date.now();
+
+    // Clean expired pokes
+    for (const [pid, info] of pokeMap.entries()) {
+      if (info.untilMs <= nowWallMs) pokeMap.delete(pid);
+    }
 
     lastFormationResult = computeFormationTargets({
       groups: snapshot.groups || [],
@@ -587,41 +730,40 @@
     const liveIds = new Set(Object.keys(targets));
     decisionChase.prune(liveIds);
 
-    // Clean up vanished entities (emitting merge trail if needed)
     for (const [id, ent] of entities.entries()) {
       if (!liveIds.has(id)) {
         const parentEnt = ent.parentId ? entities.get(ent.parentId) : entities.get('__home__');
         if (parentEnt) {
+          const mPal = resolvePetPalette(pal, getTaskPalette(settings.palette, ent.taskNumber), ent.character, settings.colorMode);
           particles.emitMergeTrail(
             ent.x + ent.size / 2,
             ent.y + ent.size / 2,
             parentEnt.x + parentEnt.size / 2,
             parentEnt.y + parentEnt.size / 2,
-            getTaskPalette(settings.palette, ent.taskNumber)
+            mPal
           );
         }
         entities.delete(id);
       }
     }
 
-    const nowWallMs = Date.now();
     let chaseSlotIdx = 0;
 
-    // Update entity positions, idle rest (10s nap/peekaboo & edge_peek), 10s decision chase & anti-disturbance physics
     for (let i = 0; i < visibleList.length; i++) {
       const { pet } = visibleList[i];
       const tgt = targets[pet.id];
       if (!tgt) continue;
 
+      const charId = resolveCharacterForTask(settings, pet.taskNumber);
       let ent = entities.get(pet.id);
       if (!ent) {
-        // Spawn from parent (for subagents) or from home pet corner (for split tasks)
         const origin = (tgt.parentId && entities.get(tgt.parentId)) || entities.get('__home__') || tgt;
         ent = {
           x: origin.x,
           y: origin.y,
           size: tgt.size,
           taskNumber: pet.taskNumber || 0,
+          character: charId,
           opacity: 1,
           clickThrough: false,
           stateOverride: null,
@@ -635,28 +777,29 @@
         };
         entities.set(pet.id, ent);
         if (!pet.isHome) {
-          const spawnPal = getTaskPalette(settings.palette, pet.taskNumber);
+          const spawnPal = resolvePetPalette(pal, getTaskPalette(settings.palette, pet.taskNumber), charId, settings.colorMode);
           particles.emitSplit(origin.x + tgt.size / 2, origin.y + tgt.size / 2, tgt.isSubagent ? 8 : 14, spawnPal);
         }
       }
 
       ent.size = tgt.size;
       ent.taskNumber = pet.taskNumber || 0;
+      ent.character = charId;
       ent.isSubagent = tgt.isSubagent;
       ent.parentId = tgt.parentId;
 
       const isBeingDragged = dragState && dragState.petId === pet.id;
+      const isPoked = pokeMap.has(pet.id);
 
       if (pet.isHome && snapshot.isAllIdle) {
-        // Idle companion pet runs Smart Anti-Disturbance + 10s Nap/Peekaboo + Edge-Peek
         if (!isBeingDragged) {
           const ad = antiDisturb.update({
             dt,
-            isAllIdle: snapshot.isAllIdle && !telemetry.typingActive,
+            isAllIdle: snapshot.isAllIdle && !telemetry.typingActive && !isPoked,
             mode: settings.antiDisturb,
             altHeld: telemetry.altHeld,
             isDragging: false,
-            bubbleExpanded: Boolean(expandedPetId),
+            bubbleExpanded: Boolean(expandedPetId) || isPoked,
             petX: ent.x,
             petY: ent.y,
             petSize: ent.size,
@@ -673,7 +816,7 @@
           const ib = idleBehavior.update({
             nowMs: nowWallMs,
             isAllIdle: snapshot.isAllIdle,
-            typingActive: telemetry.typingActive,
+            typingActive: telemetry.typingActive || isPoked,
             isDragging: false,
             isDodging: antiDisturb.isDodging,
             petX: ent.x,
@@ -682,7 +825,6 @@
             workArea
           });
 
-          // Smoothly glide toward edge-peek / bottom-peek / nap resting coordinates when not dodging
           if (!antiDisturb.isDodging) {
             const glide = Math.min(1, dt * 8);
             if (ib.targetX !== null) ent.x += (ib.targetX - ent.x) * glide;
@@ -692,12 +834,20 @@
           ent.edgeSide = antiDisturb.isDodging ? null : (ib.edgeSide || ad.edgeSide || null);
           ent.sleepyEdge = Boolean(ib.sleepyEdge);
 
-          if (ad.stateOverride === 'dodge') {
+          // A2 Calm Idle Tea Break: between 5s and 9.2s of quiet idle (before 10s nap/peekaboo)
+          const quietElapsed = nowWallMs - idleBehavior.lastActivityMs;
+          const showTea = !ent.edgeSide && !antiDisturb.isDodging && quietElapsed >= 5000 && quietElapsed < 9200;
+
+          if (isPoked) {
+            ent.effectiveState = 'poke';
+          } else if (ad.stateOverride === 'dodge') {
             ent.effectiveState = 'dodge';
           } else if (telemetry.typingActive) {
             ent.effectiveState = 'listening';
           } else if (ib.stateOverride) {
             ent.effectiveState = ib.stateOverride;
+          } else if (showTea) {
+            ent.effectiveState = 'tea';
           } else {
             ent.effectiveState = 'idle';
           }
@@ -706,7 +856,6 @@
             freePositions['__home__'] = { x: ent.x, y: ent.y };
           }
         } else {
-          // While dragging, show live edge_peek preview if touching left/right border
           const dragEdge = idleBehavior.detectEdgeSide(ent.x, ent.size, workArea);
           ent.opacity = 1;
           ent.clickThrough = false;
@@ -715,7 +864,6 @@
           ent.effectiveState = dragEdge ? 'edge_peek' : 'idle';
         }
       } else {
-        // Active task or subagent pet: check 10s decision cursor-chase first, else spring to formation/pinned slot
         antiDisturb.reset();
         idleBehavior.markActivity(nowWallMs);
         ent.opacity = 1;
@@ -738,7 +886,8 @@
             petSize: ent.size,
             cursor: telemetry.cursor,
             workArea,
-            slotIndex: chaseSlotIdx++
+            slotIndex: chaseSlotIdx++,
+            suppressed: quietNow
           });
           if (chase.active) {
             ent.x = chase.x;
@@ -762,15 +911,14 @@
             ent.y += (tgt.y - ent.y) * lerp;
             ent.facing = dx < -6 ? -1 : 1;
           }
-          ent.effectiveState = pet.state;
+          ent.effectiveState = isPoked ? 'poke' : pet.state;
         }
       }
     }
 
-    // Clear canvas & render!
     ctx.clearRect(0, 0, workArea.width, workArea.height);
 
-    // 1. Draw subtle pixel group brackets & dotted tethers matching each task's color family
+    // 1. Group brackets & dotted subagent tethers
     const groupBounds = lastFormationResult.groupBounds || [];
     for (let i = 0; i < groupBounds.length; i++) {
       const gb = groupBounds[i];
@@ -803,50 +951,63 @@
       ctx.restore();
     }
 
-    // 2. Render each 32x32 pixel sprite + retro badges in its own task color family
+    // 2. Render each 48x48 HD character sprite + gentle eye-tracking + badges
     for (let i = 0; i < visibleList.length; i++) {
       const { pet } = visibleList[i];
       const ent = entities.get(pet.id);
       if (!ent) continue;
 
-      const petPal = getTaskPalette(settings.palette, pet.taskNumber);
+      const taskPal = getTaskPalette(settings.palette, pet.taskNumber);
+      const spritePal = resolvePetPalette(pal, taskPal, ent.character, settings.colorMode);
       const state = ent.effectiveState;
-      const fps = state === 'dancing' ? 6
-        : state === 'listening' ? Math.max(4, Math.min(10, 3 + telemetry.typingRate * 1.1))
+      const fastTyping = state === 'listening' && telemetry.typingRate >= 5.0;
+
+      // A1 Gentle cursor eye-tracking (-1 / 0 / +1 logical pixel)
+      let eyeDx = 0;
+      if (telemetry.cursor && telemetry.cursor.x >= 0) {
+        const dxCursor = telemetry.cursor.x - (ent.x + ent.size / 2);
+        if (dxCursor < -36) eyeDx = -1;
+        else if (dxCursor > 36) eyeDx = 1;
+      }
+
+      const fps = state === 'dancing' || state === 'poke' ? 6
+        : state === 'listening' ? Math.max(4, Math.min(11, 3 + telemetry.typingRate * 1.15))
         : state === 'running' || state === 'dodge' || state === 'chase' ? 9
         : state === 'error' ? 7
         : state === 'needs_input' || state === 'alert' || state === 'celebrate' ? 5.5
         : state === 'canceled' ? 2.5
         : state === 'peekaboo' || state === 'edge_peek' ? 1.8
-        : 2.5;
+        : 2.4;
       const frame = Math.floor(animClock * fps + i * 3);
 
       const buf = buildSpriteBuffer({
+        character: ent.character,
         state,
         frame,
         isSubagent: pet.isSubagent,
         isError: pet.isError,
         edgeSide: ent.edgeSide,
         sleepyEdge: ent.sleepyEdge,
-        facing: ent.facing
+        facing: ent.facing,
+        eyeDx,
+        fastTyping
       });
 
-      const pixelSize = ent.size / 32;
-      renderSpriteToContext(ctx, buf, ent.x, ent.y, pixelSize, petPal, ent.opacity);
+      const pixelSize = ent.size / GRID;
+      renderSpriteToContext(ctx, buf, ent.x, ent.y, pixelSize, spritePal, ent.opacity);
 
-      // Draw crisp task number badge (#1, 1a) or [PIN] when Alt is held
       if (ent.pinnedByAlt) {
         drawPixelPill('PIN', ent.x + ent.size / 2, ent.y - 2, pal.ui.badgeBg, pal.ui.badgeText, pal.ui.border);
       } else if (!pet.isHome && pet.badge) {
         const isErr = pet.state === 'error' || (pet.state === 'alert' && pet.isError);
-        const bg = isErr ? petPal.ui.alertBg : (pet.isSubagent ? petPal.ui.subBadgeBg : petPal.ui.badgeBg);
-        const fg = isErr ? petPal.ui.alertText : (pet.isSubagent ? petPal.ui.subBadgeText : petPal.ui.badgeText);
+        const bg = isErr ? taskPal.ui.alertBg : (pet.isSubagent ? taskPal.ui.subBadgeBg : taskPal.ui.badgeBg);
+        const fg = isErr ? taskPal.ui.alertText : (pet.isSubagent ? taskPal.ui.subBadgeText : taskPal.ui.badgeText);
         const pillText = isErr ? `${pet.badge}!` : (pet.state === 'needs_input' ? `${pet.badge}?` : pet.badge);
-        drawPixelPill(pillText, ent.x + ent.size / 2, ent.y - 2, bg, fg, petPal.ui.border);
+        drawPixelPill(pillText, ent.x + ent.size / 2, ent.y - 2, bg, fg, taskPal.ui.border);
       }
     }
 
-    // 3. Draw +N overflow capsule badge at tail when >5 top-level tasks run
+    // 3. Overflow +N capsule badge
     const badge = lastFormationResult.overflowBadge;
     if (badge) {
       ctx.save();
@@ -866,7 +1027,7 @@
     particles.update(dt);
     particles.render(ctx, pal);
 
-    // 5. Dual-state HTML Plan bubbles & OS hit-test synchronization
+    // 5. Dual-state Plan bubbles & OS hit-test sync
     syncBubbleDom(visibleList);
     syncHitRects(visibleList);
 
@@ -903,18 +1064,16 @@
     if (!cue) return;
     if (cue.type === 'sim_idle') {
       const home = entities.get('__home__');
-      const px = home ? home.x : (workArea.width - 100);
-      const sz = home ? home.size : (32 * (settings.scale || 2));
+      const px = home ? home.x : (workArea.width - 120);
+      const sz = home ? home.size : Math.round(GRID * (settings.scale || 2));
       if (cue.mode === 'wake') {
         idleBehavior.markActivity(Date.now());
         if (home) {
-          // Step calmly back from screen edge onto desktop when woken explicitly
           home.x = Math.max(40, Math.min(workArea.width - sz - 42, home.x));
           home.y = Math.max(40, workArea.height - sz - 10);
           freePositions['__home__'] = { x: home.x, y: home.y };
         }
       } else {
-        // For nap / peekaboo preview, pull slightly away from side border if currently pinned there
         if ((cue.mode === 'nap' || cue.mode === 'peekaboo') && home) {
           home.x = Math.max(40, Math.min(workArea.width - sz - 42, home.x));
         }
@@ -922,24 +1081,40 @@
       }
       return;
     }
+
+    if (cue.type === 'poke') {
+      const targetId = entities.has(cue.id) ? cue.id : (Array.from(entities.keys())[0] || '__home__');
+      triggerPoke(targetId);
+      return;
+    }
+
+    if (cue.type === 'dispatched') {
+      const targetId = Array.from(entities.keys())[0] || '__home__';
+      triggerPoke(targetId, `已派发: ${cue.prompt || '新任务!'}`);
+      return;
+    }
+
     idleBehavior.markActivity(Date.now());
-    if (cue.type === 'split') sfx.split();
-    else if (cue.type === 'step') sfx.step();
-    else if (cue.type === 'error') sfx.error();
-    else if (cue.type === 'needs_input') sfx.needsInput();
-    else if (cue.type === 'alert') sfx.alert();
-    else if (cue.type === 'merge') sfx.merge();
-    else if (cue.type === 'complete') {
-      sfx.complete();
+    const quietNow = isQuietSuppressed();
+    if (!quietNow) {
+      if (cue.type === 'split') sfx.split();
+      else if (cue.type === 'step') sfx.step();
+      else if (cue.type === 'error') sfx.error();
+      else if (cue.type === 'needs_input') sfx.needsInput();
+      else if (cue.type === 'alert') sfx.alert();
+      else if (cue.type === 'merge') sfx.merge();
+      else if (cue.type === 'complete') sfx.complete();
+    }
+    if (cue.type === 'complete') {
       const ent = entities.get(cue.id);
       if (ent) {
-        const cPal = getTaskPalette(settings.palette, ent.taskNumber);
+        const basePal = getPalette(settings.palette);
+        const cPal = resolvePetPalette(basePal, getTaskPalette(settings.palette, ent.taskNumber), ent.character, settings.colorMode);
         particles.emitCelebrate(ent.x + ent.size / 2, ent.y + ent.size / 3, 18, cPal);
       }
     }
   });
 
-  // Bootstrap initial state
   window.agPetApi.getInitialState().then((init) => {
     if (init.workArea) {
       workArea = { width: init.workArea.width, height: init.workArea.height };

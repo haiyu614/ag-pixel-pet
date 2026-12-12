@@ -145,6 +145,15 @@ async function main() {
     if (m) payload.subagentConversationId = m[1];
   }
 
+  // Forward local Antigravity LS connection info strictly in memory over 127.0.0.1 for C2 Quick Dispatch
+  if (process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN) {
+    payload._lsBridge = {
+      address: process.env.ANTIGRAVITY_LS_ADDRESS,
+      csrfToken: process.env.ANTIGRAVITY_CSRF_TOKEN,
+      projectId: process.env.ANTIGRAVITY_PROJECT_ID || ''
+    };
+  }
+
   const ok = await postEvent(port, token, payload);
   if (!ok && (evt === 'SessionStart' || evt === 'PreInvocation') && isAutoLaunchEnabled()) {
     await launchPetDetached();

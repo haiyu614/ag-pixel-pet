@@ -2,17 +2,17 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <title>Ag Pixel Pet — 设置与调试模拟器</title>
+  <title>Ag Pixel Pet v1.1 — 设置与调试模拟器</title>
   <style>
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 14px;
+      padding: 13px;
       background: #14181e;
       color: #e8edf5;
       font-family: "Consolas", "Microsoft YaHei UI", monospace;
       font-size: 12px;
-      line-height: 1.45;
+      line-height: 1.42;
     }
 
     .header {
@@ -21,40 +21,45 @@
       justify-content: space-between;
       border: 2px solid #8bac0f;
       background: #1c222b;
-      padding: 10px 12px;
-      margin-bottom: 12px;
+      padding: 9px 11px;
+      margin-bottom: 10px;
       box-shadow: 3px 3px 0 #0f380f;
     }
 
     .title {
-      font-size: 15px;
+      font-size: 14px;
       font-weight: 700;
       color: #c8df6a;
-      letter-spacing: 0.5px;
+      letter-spacing: 0.4px;
     }
 
     .sub {
-      font-size: 11px;
+      font-size: 10px;
       color: #9aa6b8;
       margin-top: 2px;
+    }
+
+    .hdr-actions {
+      display: flex;
+      gap: 5px;
     }
 
     .status-bar {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
-      gap: 8px;
-      margin-bottom: 12px;
+      gap: 7px;
+      margin-bottom: 10px;
     }
 
     .stat-box {
       background: #1d232c;
       border: 1px solid #354052;
-      padding: 7px 8px;
+      padding: 6px 8px;
       text-align: center;
     }
 
     .stat-val {
-      font-size: 16px;
+      font-size: 15px;
       font-weight: 700;
       color: #c8df6a;
     }
@@ -67,22 +72,22 @@
     .card {
       background: #1b2029;
       border: 1px solid #343f50;
-      padding: 10px 12px;
-      margin-bottom: 11px;
+      padding: 9px 11px;
+      margin-bottom: 10px;
     }
 
     .card-title {
       font-size: 12px;
       font-weight: 700;
       color: #c8df6a;
-      margin-bottom: 8px;
+      margin-bottom: 7px;
       display: flex;
       justify-content: space-between;
       align-items: center;
     }
 
     .row {
-      margin-bottom: 8px;
+      margin-bottom: 7px;
     }
 
     .row:last-child {
@@ -99,22 +104,20 @@
     .btn-group {
       display: flex;
       flex-wrap: wrap;
-      gap: 6px;
+      gap: 5px;
     }
 
     .btn {
       background: #252d3a;
       color: #e4ebf5;
       border: 1px solid #48566d;
-      padding: 5px 9px;
+      padding: 4px 8px;
       font-family: inherit;
       font-size: 11px;
       cursor: pointer;
     }
 
-    .btn:hover {
-      background: #303b4d;
-    }
+    .btn:hover { background: #303b4d; }
 
     .btn.active {
       background: #8bac0f;
@@ -128,9 +131,7 @@
       color: #f3b5b0;
     }
 
-    .btn.danger:hover {
-      background: #4d2220;
-    }
+    .btn.danger:hover { background: #4d2220; }
 
     .btn.accent {
       background: #2f4b23;
@@ -139,14 +140,12 @@
       font-weight: 700;
     }
 
-    .btn.accent:hover {
-      background: #3d612d;
-    }
+    .btn.accent:hover { background: #3d612d; }
 
     .swatch {
       display: inline-block;
-      width: 10px;
-      height: 10px;
+      width: 9px;
+      height: 9px;
       margin-right: 4px;
       vertical-align: middle;
       border: 1px solid #000;
@@ -155,7 +154,7 @@
     .toggle-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 6px;
+      gap: 5px;
     }
 
     .toggle-item {
@@ -164,7 +163,7 @@
       gap: 6px;
       background: #222935;
       border: 1px solid #354052;
-      padding: 6px 8px;
+      padding: 5px 7px;
       cursor: pointer;
       font-size: 11px;
     }
@@ -172,24 +171,27 @@
     .sim-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 6px;
+      gap: 5px;
     }
 
     .hint {
       font-size: 10px;
       color: #8f9cad;
       margin-top: 6px;
-      line-height: 1.5;
+      line-height: 1.48;
     }
   </style>
 </head>
 <body>
   <div class="header">
     <div>
-      <div class="title">AG PIXEL PET // 复古桌宠</div>
-      <div class="sub">GameBoy 像素风 · 多任务编队 · Plan 同步 · 防干扰</div>
+      <div class="title">AG PIXEL PET v1.1 // 48×48 高清桌宠</div>
+      <div class="sub">7 大像素明星 · 丑橘四姿+飙车彩蛋 · 智能防打扰 · 双击派活</div>
     </div>
-    <button class="btn" id="btn-toggle-vis">隐藏桌宠</button>
+    <div class="hdr-actions">
+      <button class="btn accent" id="btn-quick-dispatch">派活 +</button>
+      <button class="btn" id="btn-toggle-vis">隐藏</button>
+    </div>
   </div>
 
   <div class="status-bar">
@@ -209,12 +211,29 @@
 
   <div class="card">
     <div class="card-title">
-      <span>外观与编队设置</span>
+      <span>48×48 像素角色与配色</span>
       <span style="font-size:10px;color:#8f9cad;">实时生效</span>
     </div>
 
     <div class="row">
-      <span class="row-label">复古像素色板</span>
+      <span class="row-label">选择主角色形象</span>
+      <div class="btn-group" id="character-group">
+        <button class="btn" data-character="uglycat"><span class="swatch" style="background:#efd7b9"></span>抽象丑橘猫</button>
+        <button class="btn" data-character="derpfrog"><span class="swatch" style="background:#ffd22b"></span>抽象胖蛙</button>
+        <button class="btn" data-character="ferris"><span class="swatch" style="background:#eb5e34"></span>Rust 螃蟹</button>
+        <button class="btn" data-character="gopher"><span class="swatch" style="background:#74d7eb"></span>Go 地鼠</button>
+        <button class="btn" data-character="dino"><span class="swatch" style="background:#6c756c"></span>像素恐龙</button>
+        <button class="btn" data-character="capy"><span class="swatch" style="background:#b5885e"></span>卡皮巴拉</button>
+        <button class="btn" data-character="bitbun"><span class="swatch" style="background:#8bac0f"></span>团子耳宠</button>
+      </div>
+    </div>
+
+    <div class="row">
+      <span class="row-label">配色模式 & 对话框/复古主题</span>
+      <div class="btn-group" id="colormode-group" style="margin-bottom:5px;">
+        <button class="btn" data-colormode="signature">角色原色 (推荐)</button>
+        <button class="btn" data-colormode="retro">复古掌机单色</button>
+      </div>
       <div class="btn-group" id="palette-group">
         <button class="btn" data-palette="dmg"><span class="swatch" style="background:#8bac0f"></span>DMG 豆绿</button>
         <button class="btn" data-palette="pocket"><span class="swatch" style="background:#c2c8bc"></span>Pocket 暖灰</button>
@@ -223,7 +242,12 @@
     </div>
 
     <div class="row">
-      <span class="row-label">排队编队模式</span>
+      <span class="row-label">像素尺寸 (48×48 网格) & 排队编队</span>
+      <div class="btn-group" id="scale-group" style="margin-bottom:5px;">
+        <button class="btn" data-scale="1.5">1.5x 紧凑 (72px)</button>
+        <button class="btn" data-scale="2">2x 标准 (96px)</button>
+        <button class="btn" data-scale="2.5">2.5x 大号 (120px)</button>
+      </div>
       <div class="btn-group" id="formation-group">
         <button class="btn" data-formation="bottom_lineup">底部横排</button>
         <button class="btn" data-formation="right_stack">右侧纵队</button>
@@ -232,7 +256,7 @@
     </div>
 
     <div class="row">
-      <span class="row-label">空闲防干扰模式（无任务时生效）</span>
+      <span class="row-label">空闲鼠标避让模式</span>
       <div class="btn-group" id="antidisturb-group">
         <button class="btn" data-antidisturb="hybrid">智能混合</button>
         <button class="btn" data-antidisturb="dodge">纯闪避</button>
@@ -242,15 +266,23 @@
     </div>
 
     <div class="row">
-      <span class="row-label">像素缩放</span>
-      <div class="btn-group" id="scale-group">
-        <button class="btn" data-scale="2">2x 标准 (64px)</button>
-        <button class="btn" data-scale="3">3x 大号 (96px)</button>
-      </div>
-    </div>
-
-    <div class="row">
       <div class="toggle-grid">
+        <label class="toggle-item">
+          <input type="checkbox" id="chk-allstar" />
+          <span>全明星并行混编</span>
+        </label>
+        <label class="toggle-item">
+          <input type="checkbox" id="chk-boss" />
+          <span>极简专注模式 (Boss)</span>
+        </label>
+        <label class="toggle-item">
+          <input type="checkbox" id="chk-focus-suppress" />
+          <span>IDE 前台自动静默</span>
+        </label>
+        <label class="toggle-item">
+          <input type="checkbox" id="chk-quiet-hours" />
+          <span>夜间勿扰 (22-08)</span>
+        </label>
         <label class="toggle-item">
           <input type="checkbox" id="chk-typing" />
           <span>输入聆听 (零键录)</span>
@@ -265,7 +297,7 @@
 
   <div class="card">
     <div class="card-title">
-      <span>调试模拟器（一键体验全功能）</span>
+      <span>调试模拟器（一键体验全部动画）</span>
       <button class="btn danger" id="btn-sim-reset" style="padding:2px 7px;">清空重置</button>
     </div>
 
@@ -275,19 +307,21 @@
       <button class="btn" id="btn-sim-subagent">3. 分裂子代理 (1a/1b)</button>
       <button class="btn" id="btn-sim-parallel">4. 新增并行主任务 (#N)</button>
       <button class="btn" id="btn-sim-typing">5. 模拟打字聆听 (关)</button>
-      <button class="btn accent" id="btn-sim-decision">6. 需人工决策 (追鼠标10s)</button>
-      <button class="btn danger" id="btn-sim-error">7. 模拟任务失败 (晕眼)</button>
-      <button class="btn" id="btn-sim-complete">8. 模拟任务完成 (庆祝)</button>
-      <button class="btn" id="btn-sim-cancel">9. 模拟用户取消 (收工)</button>
-      <button class="btn" id="btn-sim-dance">10. 切换跳舞/跑步动画</button>
-      <button class="btn" id="btn-sim-rest">11. 预览睡觉 / 躲猫猫</button>
-      <button class="btn" id="btn-sim-edge">12. 预览屏幕边缘探身</button>
+      <button class="btn" id="btn-sim-fast-typing">6. 高速狂打字彩蛋 (关)</button>
+      <button class="btn accent" id="btn-sim-decision">7. 需人工决策 (追鼠标10s)</button>
+      <button class="btn danger" id="btn-sim-error">8. 模拟任务失败 (晕眼)</button>
+      <button class="btn" id="btn-sim-complete">9. 模拟任务完成 (庆祝)</button>
+      <button class="btn" id="btn-sim-cancel">10. 模拟用户取消 (收工)</button>
+      <button class="btn" id="btn-sim-dance">11. 切换跳舞/跑步/阅读</button>
+      <button class="btn accent" id="btn-sim-poke">12. 戳一戳互动 (飙车/大笑)</button>
+      <button class="btn" id="btn-sim-rest">13. 预览睡觉 / 躲猫猫</button>
+      <button class="btn" id="btn-sim-edge">14. 预览屏幕边缘探身</button>
     </div>
 
     <div class="hint">
-      • <strong>需决策追鼠标（10s）</strong>：点「6. 需人工决策」后移动鼠标试试——宠物会顶着 <code>?</code> 小跑追过来，追到后停在鼠标旁摇旗举牌；你移开鼠标它会继续追，持续 10 秒（或点它）后乖乖回队等待。<br />
-      • <strong>自动低占屏休眠</strong>：无事件持续 <code>10s</code> 后自动随机进入<strong>蜷缩睡觉</strong>或<strong>躲猫猫</strong>；靠近左右边缘进入<strong>半身探身</strong>。<br />
-      • <strong>快捷键与拖拽</strong>：<code>Win + Alt + T</code> 显隐；任务中可直接左键任意拖拽宠物；空闲防干扰按住 <code>Alt</code> 定身。
+      • <strong>单击 / 双击交互</strong>：空闲时<strong>单击</strong>桌宠可戳一戳（丑橘会飙玩具车、胖蛙会捧腹大笑）；<strong>双击任意桌宠</strong>打开快捷派活框，回车直接向 Antigravity 发起新对话！<br />
+      • <strong>智能防打扰 D1</strong>：当 Antigravity 已在前台窗口（或夜间勿扰开启）时，自动静默不追鼠标不响音；开启<strong>极简模式</strong>一键收起为角落状态胶囊。<br />
+      • <strong>快捷键与拖拽</strong>：<code>Win + Alt + T</code> 显隐；任意状态下左键可拖拽到屏幕任何位置；空闲避让按住 <code>Alt</code> 定身。
     </div>
   </div>
 

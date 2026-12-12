@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>快捷派发 Antigravity 任务</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      font-family: "Consolas", "Microsoft YaHei UI", monospace;
+      font-size: 12px;
+    }
+    .panel {
+      width: calc(100% - 6px);
+      height: calc(100% - 6px);
+      margin: 2px;
+      background: #181e27;
+      color: #eef3fa;
+      border: 2px solid #8bac0f;
+      box-shadow: 3px 3px 0 #0f380f;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .title {
+      font-size: 11px;
+      font-weight: 700;
+      color: #c8df6a;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      background: #8bac0f;
+    }
+    .dot.off {
+      background: #d9822b;
+    }
+    .close-btn {
+      background: transparent;
+      border: 1px solid #48566d;
+      color: #b7c4d6;
+      font-family: inherit;
+      font-size: 11px;
+      padding: 0 5px;
+      cursor: pointer;
+    }
+    .close-btn:hover { background: #2c3544; }
+    .input-row {
+      display: flex;
+      gap: 6px;
+    }
+    input[type="text"] {
+      flex: 1;
+      background: #10151c;
+      color: #f3f7fc;
+      border: 1px solid #4b5d76;
+      padding: 6px 8px;
+      font-family: inherit;
+      font-size: 12px;
+      outline: none;
+    }
+    input[type="text"]:focus {
+      border-color: #c8df6a;
+    }
+    .send-btn {
+      background: #8bac0f;
+      color: #0f380f;
+      border: 1px solid #c8df6a;
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 0 11px;
+      cursor: pointer;
+    }
+    .send-btn:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+    .footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 10px;
+      color: #93a3b8;
+    }
+    .models {
+      display: flex;
+      gap: 4px;
+    }
+    .m-btn {
+      background: #222a36;
+      color: #c5d1e0;
+      border: 1px solid #3c495d;
+      font-family: inherit;
+      font-size: 10px;
+      padding: 1px 6px;
+      cursor: pointer;
+    }
+    .m-btn.active {
+      background: #354b20;
+      border-color: #8bac0f;
+      color: #d9f27e;
+      font-weight: 700;
+    }
+    .status {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+      text-align: right;
+    }
+    .status.err { color: #f08a84; }
+    .status.ok { color: #c8df6a; }
+    .link-btn {
+      background: transparent;
+      border: none;
+      color: #c8df6a;
+      text-decoration: underline;
+      font-family: inherit;
+      font-size: 10px;
+      cursor: pointer;
+      padding: 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <div class="top">
+      <div class="title">
+        <span class="dot" id="conn-dot"></span>
+        <span>快捷派发 Antigravity 新任务</span>
+      </div>
+      <button class="close-btn" id="btn-close" title="关闭 (Esc)">×</button>
+    </div>
+
+    <div class="input-row">
+      <input type="text" id="prompt-input" placeholder="输入想让 Agent 执行的任务，回车立即派发..." autocomplete="off" />
+      <button class="send-btn" id="btn-send">派发 ↵</button>
+    </div>
+
+    <div class="footer">
+      <div class="models">
+        <button class="m-btn active" data-model="flash">Flash</button>
+        <button class="m-btn" data-model="pro">Pro</button>
+        <button class="m-btn" data-model="flash_lite">Lite</button>
+      </div>
+      <div class="status" id="status-text">回车发送 · Esc 关闭</div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const input = document.getElementById('prompt-input');
+      const sendBtn = document.getElementById('btn-send');
+      const closeBtn = document.getElementById('btn-close');
+      const statusEl = document.getElementById('status-text');
+      const connDot = document.getElementById('conn-dot');
+      let selectedModel = 'flash';
+      let busy = false;
+
+      function setStatus(text, cls) {
+        statusEl.textContent = text;
+        statusEl.className = 'status' + (cls ? ' ' + cls : '');
+      }
+
+      document.querySelectorAll('.m-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          selectedModel = btn.dataset.model;
+          document.querySelectorAll('.m-btn').forEach((b) => b.classList.toggle('active', b === btn));
+          input.focus();
+        });
+      });
+
+      closeBtn.addEventListener('click', () => window.agPetApi.closeQuickDispatch());
+
+      async function refreshStatus() {
+        try {
+          const st = await window.agPetApi.getQuickDispatchStatus();
+          connDot.classList.toggle('off', !st.connected);
+          if (!st.connected) {
+            statusEl.innerHTML = '未绑定服务 <button class="link-btn" id="btn-focus-ag">切回 IDE ↗</button>';
+            const fb = document.getElementById('btn-focus-ag');
+            if (fb) fb.addEventListener('click', () => {
+              window.agPetApi.focusAntigravity();
+              window.agPetApi.closeQuickDispatch();
+            });
+          } else {
+            setStatus('已连接 Antigravity · 回车发送', 'ok');
+          }
+        } catch {}
+      }
+
+      async function submit() {
+        if (busy) return;
+        const prompt = input.value.trim();
+        if (!prompt) {
+          input.focus();
+          return;
+        }
+        busy = true;
+        sendBtn.disabled = true;
+        setStatus('正在派发任务...', '');
+        try {
+          const res = await window.agPetApi.submitQuickDispatch({ prompt, model: selectedModel });
+          if (res && res.ok) {
+            setStatus('已创建新对话并开始执行!', 'ok');
+            input.value = '';
+            setTimeout(() => window.agPetApi.closeQuickDispatch(), 320);
+          } else {
+            setStatus((res && res.error) || '派发失败', 'err');
+          }
+        } catch (err) {
+          setStatus(err.message || '派发失败', 'err');
+        } finally {
+          busy = false;
+          sendBtn.disabled = false;
+        }
+      }
+
+      sendBtn.addEventListener('click', submit);
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          submit();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          window.agPetApi.closeQuickDispatch();
+        }
+      });
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') window.agPetApi.closeQuickDispatch();
+      });
+
+      refreshStatus();
+      setTimeout(() => input.focus(), 40);
+    })();
+  </script>
+</body>
+</html>

@@ -332,13 +332,58 @@
     .overflow-item:hover {
       font-weight: 700;
     }
+
+    /* D1 Minimal Boss / Work Mode compact corner status pill */
+    .boss-pip {
+      position: fixed;
+      right: 16px;
+      bottom: 12px;
+      pointer-events: auto;
+      display: none;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 9px;
+      background: var(--ui-bg);
+      color: var(--ui-text);
+      border: 2px solid var(--ui-border);
+      box-shadow: 2px 2px 0 var(--ui-border);
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .boss-pip.visible {
+      display: inline-flex;
+    }
+
+    .boss-dot {
+      width: 8px;
+      height: 8px;
+      background: var(--ui-bar-fill);
+      border: 1px solid var(--ui-border);
+    }
+
+    .boss-dot.active {
+      animation: lcdBlink 0.9s steps(2) infinite;
+    }
+
+    .boss-dot.alert {
+      background: var(--ui-alert-bg);
+      animation: lcdBlink 0.5s steps(2) infinite;
+    }
   </style>
 </head>
 <body>
   <canvas id="canvas"></canvas>
   <div id="ui-layer"></div>
+  <div id="boss-pip" class="boss-pip" title="极简模式：点击恢复桌宠，右键打开菜单">
+    <span class="boss-dot" id="boss-dot"></span>
+    <span id="boss-label">PET 待机</span>
+  </div>
 
+  <script src="../shared/protocol.js"></script>
   <script src="../shared/palettes.js"></script>
+  <script src="./characters.js"></script>
   <script src="./sprites.js"></script>
   <script src="./sfx.js"></script>
   <script src="./formation.js"></script>

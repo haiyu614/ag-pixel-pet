@@ -40,6 +40,8 @@ class LocalHttpServer {
     this.port = options.port || DEFAULT_PORT;
     this.coordinator = options.coordinator;
     this.onControl = options.onControl;
+    this.onLsBridge = options.onLsBridge;
+    this.getLsConnected = options.getLsConnected;
     this.getSettings = options.getSettings;
     this.token = crypto.randomBytes(18).toString('hex');
     this.server = null;
@@ -76,10 +78,12 @@ class LocalHttpServer {
           return send(200, {
             ok: true,
             app: 'ag-pixel-pet',
+            version: '1.1.0',
             port: this.port,
             pid: process.pid,
             topTasks: snap.topTaskCount,
-            subagents: snap.subagentCount
+            subagents: snap.subagentCount,
+            lsConnected: this.getLsConnected ? Boolean(this.getLsConnected()) : false
           });
         }
 
@@ -97,6 +101,10 @@ class LocalHttpServer {
             return send(401, { ok: false, error: 'invalid_token' });
           }
           const body = await readJsonBody(req);
+          if (body && body._lsBridge) {
+            if (this.onLsBridge) this.onLsBridge(body._lsBridge);
+            delete body._lsBridge;
+          }
           this.coordinator.handleEvent(body);
           return send(200, { ok: true });
         }

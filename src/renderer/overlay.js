@@ -17,6 +17,7 @@
   const AntiDisturbController = window.AntiDisturbController;
   const { IdleBehaviorController, getVisibleHitRect } = window.AgIdleBehavior;
   const { DecisionChaseController } = window.AgDecisionChase;
+  const { createEnterAnim, sampleEnterFrame, createExitGhost, sampleExitFrame } = window.AgStageFx;
   const RetroSfx = window.RetroSfx;
 
   const particles = new PixelParticleSystem();
@@ -74,6 +75,8 @@
 
   // Smooth visual entity positions: id -> { x, y, size, opacity, clickThrough, ... }
   const entities = new Map();
+  // Departing pet ghosts playing exit animations (celebrate leap-out, canceled fade, subagent merge, char swap)
+  const exitingGhosts = [];
   let lastFormationResult = { targets: {}, groupBounds: [], overflowBadge: null, overflowGroups: [] };
 
   // UI Interaction state
@@ -291,7 +294,7 @@
     for (let i = 0; i < visibleList.length; i++) {
       const { pet } = visibleList[i];
       const ent = entities.get(pet.id);
-      if (!ent) continue;
+      if (!ent || ent.renderHidden) continue;
 
       const poke = pokeMap.get(pet.id);
       const isPoked = Boolean(poke && poke.untilMs > now);
@@ -518,7 +521,7 @@
     for (let i = 0; i < visibleList.length; i++) {
       const { pet } = visibleList[i];
       const ent = entities.get(pet.id);
-      if (!ent || ent.clickThrough) continue;
+      if (!ent || ent.clickThrough || ent.renderHidden) continue;
       const r = getVisibleHitRect(ent, ent.effectiveState, ent.edgeSide);
       rects.push({
         x: Math.max(0, r.x - 6),
@@ -593,6 +596,10 @@
   function startPetDrag(hit, clientX, clientY, pointerId, fromBubble) {
     decisionChase.dismiss(hit.pet.id);
     hoveredPetId = null;
+    if (hit.ent) {
+      hit.ent.enterAnim = null;
+      hit.ent.renderHidden = false;
+    }
     const nowPerf = performance.now();
     dragState = {
       petId: hit.pet.id,
@@ -799,6 +806,7 @@
     // D1 Minimal Boss Mode: render ONLY compact status pill & keep rest of screen 100% clear
     if (updateBossPip()) {
       ctx.clearRect(0, 0, workArea.width, workArea.height);
+      exitingGhosts.length = 0;
       clearAllBubbles();
       requestAnimationFrame(tick);
       return;
@@ -833,18 +841,22 @@
     // Preserve exact live screen position across Idle <-> Active Task transitions (zero teleport!)
     const nextVisibleIds = new Set(visibleList.map((v) => v.pet.id));
     let transitionOrigin = null;
+    let retiringHomeChar = null;
+    let retiringTopExit = null;
+    const incomingFirstTop = visibleList.find((v) => !v.pet.isHome && !v.pet.isSubagent);
+    const incomingFirstChar = incomingFirstTop ? resolveCharacterForTask(settings, incomingFirstTop.pet.taskNumber) : null;
 
     if (entities.has('__home__') && !nextVisibleIds.has('__home__')) {
       const homeEnt = entities.get('__home__');
+      retiringHomeChar = homeEnt.character;
       const clampX = Math.max(0, Math.min(workArea.width - homeEnt.size, homeEnt.x));
       const clampY = Math.max(0, Math.min(workArea.height - homeEnt.size, homeEnt.y));
       transitionOrigin = { x: clampX, y: clampY };
       freePositions['__home__'] = { x: clampX, y: clampY };
       window.agPetApi.saveFreePosition('__home__', { x: clampX, y: clampY });
       // Anchor only in ephemeral sessionAnchors so future parallel tasks never inherit duplicate saved coords!
-      const firstTop = visibleList.find((v) => !v.pet.isHome && !v.pet.isSubagent);
-      if (firstTop) {
-        sessionAnchors[firstTop.groupId] = { x: clampX, y: clampY };
+      if (incomingFirstTop) {
+        sessionAnchors[incomingFirstTop.groupId] = { x: clampX, y: clampY };
       }
     } else if (!entities.has('__home__') && nextVisibleIds.has('__home__')) {
       let retiringTop = null;
@@ -882,27 +894,46 @@
       if (!liveIds.has(anchorId)) delete sessionAnchors[anchorId];
     }
 
+    const hadExistingEntities = entities.size > 0;
+
     for (const [id, ent] of entities.entries()) {
       if (!liveIds.has(id)) {
         if (dragState && dragState.petId === id) {
           finishDrag(true);
         }
-        const parentEnt = ent.parentId ? entities.get(ent.parentId) : entities.get('__home__');
-        if (parentEnt) {
-          const mPal = resolvePetPalette(pal, getTaskPalette(settings.palette, ent.taskNumber), ent.character, settings.colorMode);
-          particles.emitMergeTrail(
-            ent.x + ent.size / 2,
-            ent.y + ent.size / 2,
-            parentEnt.x + parentEnt.size / 2,
-            parentEnt.y + parentEnt.size / 2,
-            mPal
-          );
+        const mPal = resolvePetPalette(pal, getTaskPalette(settings.palette, ent.taskNumber), ent.character, settings.colorMode);
+        if (id === '__home__') {
+          // Only play swap_out when a visible Idle pet is replaced by a different character species
+          if (!ent.renderHidden && incomingFirstChar && incomingFirstChar !== ent.character) {
+            exitingGhosts.push(createExitGhost({ ...ent, id }, 'swap_out', nowMs));
+            particles.emitExitSparkle(ent.x + ent.size / 2, ent.y + ent.size / 2, mPal);
+          }
+        } else if (ent.isSubagent) {
+          exitingGhosts.push(createExitGhost({ ...ent, id }, 'subagent_merge', nowMs));
+          const parentEnt = ent.parentId ? entities.get(ent.parentId) : null;
+          if (parentEnt) {
+            particles.emitMergeTrail(
+              ent.x + ent.size / 2,
+              ent.y + ent.size / 2,
+              parentEnt.x + parentEnt.size / 2,
+              parentEnt.y + parentEnt.size / 2,
+              mPal
+            );
+          }
+        } else {
+          const exitKind = ent.effectiveState === 'canceled' ? 'canceled_exit' : 'celebrate_exit';
+          exitingGhosts.push(createExitGhost({ ...ent, id }, exitKind, nowMs));
+          if (exitKind === 'canceled_exit') {
+            particles.emitSplit(ent.x + ent.size / 2, ent.y + ent.size / 2, 8, mPal);
+          } else {
+            particles.emitCelebrate(ent.x + ent.size / 2, ent.y + ent.size * 0.35, 16, mPal);
+          }
+          retiringTopExit = { id, character: ent.character, kind: exitKind };
         }
         entities.delete(id);
       }
     }
 
-    const hadExistingEntities = entities.size > 0;
     let firstExistingTop = null;
     for (const e of entities.values()) {
       if (!e.isSubagent) {
@@ -926,6 +957,24 @@
           || (hadExistingEntities ? firstExistingTop : null)
           || entities.get('__home__')
           || tgt;
+
+        let enterAnim = null;
+        if (pet.isHome) {
+          if (retiringTopExit) {
+            // Sequenced curtain call: wait for the last task pet to leap & dissolve out, then drop in!
+            const handoffDelay = retiringTopExit.kind === 'canceled_exit' ? 280 : 380;
+            enterAnim = createEnterAnim('drop_in', nowMs, { delayMs: handoffDelay, durationMs: 520 });
+          } else if (!hadExistingEntities) {
+            enterAnim = createEnterAnim('drop_in', nowMs, { delayMs: 0, durationMs: 440 });
+          }
+        } else if (retiringHomeChar && pet.id === (incomingFirstTop && incomingFirstTop.pet.id)) {
+          enterAnim = charId === retiringHomeChar
+            ? createEnterAnim('settle', nowMs, { delayMs: 0, durationMs: 300 })
+            : createEnterAnim('drop_in', nowMs, { delayMs: 220, durationMs: 460 });
+        } else {
+          enterAnim = createEnterAnim('pop_in', nowMs, { delayMs: 0, durationMs: 440 });
+        }
+
         ent = {
           x: origin.x,
           y: origin.y,
@@ -941,7 +990,9 @@
           pinnedByAlt: false,
           isSubagent: tgt.isSubagent,
           parentId: tgt.parentId,
-          effectiveState: pet.state
+          effectiveState: pet.state,
+          enterAnim,
+          renderHidden: Boolean(enterAnim && enterAnim.delayMs > 0)
         };
         entities.set(pet.id, ent);
         if (!pet.isHome && !firstExistingTop && !tgt.isSubagent) {
@@ -1129,6 +1180,18 @@
 
       const taskPal = getTaskPalette(settings.palette, pet.taskNumber);
       const spritePal = resolvePetPalette(pal, taskPal, ent.character, settings.colorMode);
+      const ef = sampleEnterFrame(ent.enterAnim, nowMs);
+      ent.renderHidden = !ef.visible;
+      if (ef.done) ent.enterAnim = null;
+      if (!ef.visible) continue;
+
+      if (ef.justAppeared && pet.isHome && !ef.done) {
+        particles.emitExitSparkle(ent.x + ent.size / 2, ent.y + ent.size * 0.25, spritePal);
+      }
+      if (ef.justLanded) {
+        particles.emitLandDust(ent.x + ent.size / 2, ent.y + ent.size, spritePal);
+      }
+
       const state = ent.effectiveState;
       const fastTyping = state === 'listening' && telemetry.typingRate >= 5.0;
 
@@ -1169,14 +1232,48 @@
       ctx.fillRect(hitPad.x, hitPad.y, hitPad.w, hitPad.h);
 
       const pixelSize = ent.size / GRID;
-      renderSpriteToContext(ctx, buf, ent.x, ent.y, pixelSize, spritePal, ent.opacity);
+      const enterTransform = (ef.offsetY !== 0 || ef.scaleX !== 1 || ef.scaleY !== 1 || ef.dissolve > 0)
+        ? { scaleX: ef.scaleX, scaleY: ef.scaleY, offsetY: ef.offsetY, dissolve: ef.dissolve }
+        : null;
+      renderSpriteToContext(ctx, buf, ent.x, ent.y, pixelSize, spritePal, ent.opacity * ef.alpha, enterTransform);
 
-      if (!pet.isHome && pet.badge) {
+      if (!pet.isHome && pet.badge && ef.alpha > 0.35) {
         const isErr = pet.state === 'error' || (pet.state === 'alert' && pet.isError);
         const bg = isErr ? taskPal.ui.alertBg : (pet.isSubagent ? taskPal.ui.subBadgeBg : taskPal.ui.badgeBg);
         const fg = isErr ? taskPal.ui.alertText : (pet.isSubagent ? taskPal.ui.subBadgeText : taskPal.ui.badgeText);
         const pillText = isErr ? `${pet.badge}!` : (pet.state === 'needs_input' ? `${pet.badge}?` : pet.badge);
-        drawPixelPill(pillText, ent.x + ent.size / 2, ent.y - 2, bg, fg, taskPal.ui.border);
+        drawPixelPill(pillText, ent.x + ent.size / 2, ent.y - 2 + ef.offsetY, bg, fg, taskPal.ui.border);
+      }
+    }
+
+    // 2b. Render departing pet exit animations (celebrate leap + Bayer pixel dissolve, canceled fade, subagent merge, char swap)
+    for (let i = exitingGhosts.length - 1; i >= 0; i--) {
+      const g = exitingGhosts[i];
+      const parEnt = g.parentId ? entities.get(g.parentId) : null;
+      const xf = sampleExitFrame(g, nowMs, parEnt ? { x: parEnt.x, y: parEnt.y } : null);
+      if (xf.done) {
+        exitingGhosts.splice(i, 1);
+        continue;
+      }
+      const gTaskPal = getTaskPalette(settings.palette, g.taskNumber);
+      const gSpritePal = resolvePetPalette(pal, gTaskPal, g.character, settings.colorMode);
+      const gFrame = Math.floor(animClock * 7 + i * 3);
+      const gBuf = buildSpriteBuffer({
+        character: g.character,
+        state: g.state,
+        frame: gFrame,
+        isSubagent: g.isSubagent,
+        facing: g.facing
+      });
+      const gPixelSize = g.size / GRID;
+      renderSpriteToContext(ctx, gBuf, xf.x, xf.y, gPixelSize, gSpritePal, xf.alpha, {
+        scaleX: xf.scaleX,
+        scaleY: xf.scaleY,
+        offsetY: xf.offsetY,
+        dissolve: xf.dissolve
+      });
+      if (xf.shouldSparkle) {
+        particles.emitExitSparkle(xf.x + g.size / 2, xf.y + g.size * 0.5 + xf.offsetY, gSpritePal);
       }
     }
 
@@ -1215,9 +1312,17 @@
 
   window.agPetApi.onSettings((data) => {
     if (data.settings) {
+      const prevChar = settings.character;
       settings = { ...settings, ...data.settings };
       sfx.setEnabled(settings.soundEnabled);
       applyPaletteCss(getPalette(settings.palette));
+      // Smooth exit -> entrance curtain call when switching default character while idle
+      if (data.settings.character && data.settings.character !== prevChar && entities.has('__home__')) {
+        const homeEnt = entities.get('__home__');
+        exitingGhosts.push(createExitGhost({ ...homeEnt, id: '__home__-swap', character: prevChar }, 'swap_out', lastFrameMs));
+        homeEnt.enterAnim = createEnterAnim('drop_in', lastFrameMs, { delayMs: 200, durationMs: 460 });
+        homeEnt.renderHidden = true;
+      }
     }
     if (data.freePositions) {
       const activeDragPos = dragState ? freePositions[dragState.posKey] : null;

@@ -5,9 +5,9 @@ const path = require('path');
 const EventEmitter = require('events');
 
 const STALE_TASK_MS = 3 * 60 * 1000;      // 3 min inactivity -> auto-retire zombie task
-const CELEBRATE_HOLD_MS = 2600;           // Keep celebrating pet visible before merging back
-const SUBAGENT_CELEBRATE_MS = 2000;
-const CANCELED_HOLD_MS = 2000;            // Calm goodbye wave before fading out
+const CELEBRATE_HOLD_MS = 2100;           // Keep celebrating pet visible before playing exit animation
+const SUBAGENT_CELEBRATE_MS = 1800;
+const CANCELED_HOLD_MS = 1700;            // Calm goodbye wave before fade-exit
 
 const ERROR_STOP_REASONS = new Set([
   'ERROR',

@@ -16,7 +16,8 @@ const { DecisionChaseController } = require('../src/renderer/decision-chase');
 const { getPalette, getTaskPalette, TASK_TINTS } = require('../src/shared/palettes');
 const { isWithinQuietHours } = require('../src/shared/protocol');
 const { CHARACTER_IDS, resolveCharacterForTask, resolvePetPalette } = require('../src/renderer/characters');
-const { buildSpriteBuffer, GRID } = require('../src/renderer/sprites');
+const { buildSpriteBuffer, renderSpriteToContext, GRID } = require('../src/renderer/sprites');
+const { createEnterAnim, sampleEnterFrame, createExitGhost, sampleExitFrame } = require('../src/renderer/stage-fx');
 
 test('TaskCoordinator separates top-level tasks (#1, #2) from subagents (1a, 1b) and syncs Plan steps', () => {
   const coord = new TaskCoordinator();
@@ -955,4 +956,149 @@ test('Active running task pet can be freely dragged to any screen location and p
     fn({ pointerId: 2, clientX: 800, clientY: 320, target: bubbleTarget });
   }
   assert.ok(savedPositions['task-2'], 'dragging active task by its bubble must also persist position');
+});
+
+test('Stage FX engine drives sequenced exit (celebrate leap + Bayer pixel dissolve) and delayed bounce entrance', () => {
+  // 1. Celebrate exit choreography: anticipation crouch -> upward leap -> Bayer dissolve -> done
+  const ghost = createExitGhost({ id: 't2', x: 900, y: 600, size: 96, character: 'derpfrog', taskNumber: 2 }, 'celebrate_exit', 1000);
+  const fStart = sampleExitFrame(ghost, 1080);
+  assert.equal(fStart.done, false);
+  assert.ok(fStart.scaleX > 1.0 && fStart.scaleY < 1.0, 'early exit must crouch (squash) in anticipation');
+  assert.equal(fStart.dissolve, 0);
+
+  const fMid = sampleExitFrame(ghost, 1460);
+  assert.equal(fMid.done, false);
+  assert.ok(fMid.offsetY < -25, `mid exit must leap upward (got offsetY=${fMid.offsetY})`);
+  assert.ok(fMid.dissolve > 0.2 && fMid.dissolve < 1, `mid exit must Bayer-dissolve (got ${fMid.dissolve})`);
+
+  const fEnd = sampleExitFrame(ghost, 1750);
+  assert.equal(fEnd.done, true);
+
+  // 2. Canceled exit & subagent arc-merge exit
+  const cancelGhost = createExitGhost({ id: 't3', x: 400, y: 500, size: 96, character: 'ferris' }, 'canceled_exit', 2000);
+  const fCan = sampleExitFrame(cancelGhost, 2300);
+  assert.ok(fCan.offsetY > 0 && fCan.dissolve > 0, 'canceled exit must sink gently and dissolve');
+
+  const subGhost = createExitGhost({ id: 'sub-1a', x: 520, y: 500, size: 68, isSubagent: true, parentId: 't1' }, 'subagent_merge', 2000);
+  const fSub = sampleExitFrame(subGhost, 2240, { x: 400, y: 500 });
+  assert.ok(fSub.x < 520 && fSub.offsetY < -10, 'subagent merge exit must arc-hop toward parent');
+
+  // 3. Delayed drop_in entrance: stays hidden during delayMs, drops from above, lands with squash bounce + justLanded
+  const enter = createEnterAnim('drop_in', 1000, { delayMs: 380, durationMs: 520 });
+  const eWait = sampleEnterFrame(enter, 1200);
+  assert.equal(eWait.visible, false, 'returning default pet must stay hidden while retiring pet exits first');
+  assert.equal(eWait.done, false);
+
+  const eAir = sampleEnterFrame(enter, 1460);
+  assert.equal(eAir.visible, true);
+  assert.equal(eAir.justAppeared, true);
+  assert.ok(eAir.offsetY < -15, `entering pet must drop from above (got ${eAir.offsetY})`);
+
+  const eLand = sampleEnterFrame(enter, 1690);
+  assert.equal(eLand.justLanded, true, 'crossing landing phase must trigger landing dust cue once');
+  assert.ok(eLand.scaleX > 1.0 && eLand.scaleY < 1.0, 'landing phase must squash-bounce');
+
+  const eDone = sampleEnterFrame(enter, 2000);
+  assert.equal(eDone.done, true);
+  assert.equal(eDone.scaleX, 1);
+  assert.equal(eDone.scaleY, 1);
+
+  // 4. renderSpriteToContext honors Bayer dissolve & transform cleanly
+  const buf = buildSpriteBuffer({ character: 'uglycat', state: 'celebrate', frame: 0 });
+  const pal = getPalette('dmg');
+  let fullCount = 0;
+  let halfCount = 0;
+  let zeroCount = 0;
+  const counterCtx = (fn) => ({ save() {}, restore() {}, fillRect: fn });
+  renderSpriteToContext(counterCtx(() => fullCount++), buf, 100, 100, 2, pal, 1, { scaleX: 1, scaleY: 1, offsetY: 0, dissolve: 0 });
+  renderSpriteToContext(counterCtx(() => halfCount++), buf, 100, 100, 2, pal, 1, { scaleX: 1.1, scaleY: 0.9, offsetY: -10, dissolve: 0.5 });
+  renderSpriteToContext(counterCtx(() => zeroCount++), buf, 100, 100, 2, pal, 1, { scaleX: 0.5, scaleY: 0.5, offsetY: -40, dissolve: 1.0 });
+  assert.ok(fullCount > 200);
+  assert.ok(halfCount > 50 && halfCount < fullCount * 0.7, `50% Bayer dissolve should draw ~half pixels (full=${fullCount}, half=${halfCount})`);
+  assert.equal(zeroCount, 0, '100% dissolve should draw zero pixels');
+});
+
+test('Overlay sequences last-task exit animation BEFORE default home pet entrance (smooth multi-pet handoff)', async () => {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const rendererDir = path.resolve(__dirname, '../src/renderer');
+  const html = fs.readFileSync(path.join(rendererDir, 'overlay.html'), 'utf8');
+  const scriptSrcs = [];
+  const re = /<script\s+src="([^"]+)"/g;
+  let m;
+  while ((m = re.exec(html)) !== null) scriptSrcs.push(m[1]);
+
+  let snapshotCb = null;
+  let rafCb = null;
+  let reportedRects = [];
+  let frameFillCalls = 0;
+  const fakeCtx = {
+    setTransform() {}, clearRect() { frameFillCalls = 0; }, save() {}, restore() {},
+    fillRect() { frameFillCalls++; },
+    beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, setLineDash() {},
+    measureText() { return { width: 20 }; }, fillText() {}
+  };
+  const mkEl = () => ({
+    style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} },
+    dataset: {}, addEventListener() {}, setPointerCapture() {}, releasePointerCapture() {},
+    appendChild() {}, remove() {},
+    getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 30 }; },
+    querySelectorAll() { return []; }, getContext() { return fakeCtx; }
+  });
+  const els = { canvas: mkEl(), 'ui-layer': mkEl(), 'drag-shield': mkEl(), 'boss-pip': mkEl(), 'boss-dot': mkEl(), 'boss-label': mkEl() };
+
+  const ctx = vm.createContext({
+    console, Math, Date, Uint8Array, Map, Set, Number, String, Boolean, Array, Object,
+    AudioContext: undefined, innerWidth: 1536, innerHeight: 824, devicePixelRatio: 1,
+    performance: { now: () => 1000 },
+    requestAnimationFrame: (cb) => { rafCb = cb; },
+    addEventListener() {},
+    document: { getElementById: (id) => els[id] || mkEl(), createElement: () => mkEl(), documentElement: mkEl(), body: mkEl() },
+    agPetApi: {
+      reportHitRects(r) { reportedRects = r; },
+      setDragging() {}, focusAntigravity() {}, openContextMenu() {}, openQuickDispatch() {}, updateSettings() {}, saveFreePosition() {},
+      onWorkArea() {}, onSettings() {}, onTelemetry() {}, onCue() {},
+      onSnapshot(cb) { snapshotCb = cb; },
+      getInitialState: () => Promise.resolve({
+        workArea: { width: 1536, height: 824 },
+        settings: {
+          character: 'uglycat', allStarMix: true, colorMode: 'signature', palette: 'dmg', scale: 2,
+          formation: 'bottom_lineup', antiDisturb: 'off', bossMode: false, visible: true
+        },
+        freePositions: {},
+        snapshot: {
+          isAllIdle: false, topTaskCount: 1, subagentCount: 0, lastUpdatedId: 'task-2',
+          groups: [{
+            id: 'task-2', taskNumber: 2, // DerpFrog (different from default UglyCat!)
+            pet: { id: 'task-2', isHome: false, isSubagent: false, taskNumber: 2, badge: '#2', state: 'celebrate', steps: [] },
+            subagents: []
+          }]
+        }
+      })
+    }
+  });
+  ctx.window = ctx;
+
+  for (const rel of scriptSrcs) {
+    vm.runInContext(fs.readFileSync(path.resolve(rendererDir, rel), 'utf8'), ctx, { filename: rel });
+  }
+  await new Promise((r) => setTimeout(r, 20));
+  rafCb(1016); // Task #2 (DerpFrog) active and celebrating
+  assert.equal(reportedRects.length, 2, 'active task pet + compact bubble hit rects reported');
+
+  // Task #2 finishes -> snapshot switches back to default __home__ (UglyCat)
+  snapshotCb({
+    isAllIdle: true, topTaskCount: 0, subagentCount: 0,
+    groups: [{ id: '__home__', taskNumber: 0, pet: { id: '__home__', isHome: true, taskNumber: 0, state: 'idle' }, subagents: [] }]
+  });
+
+  // Immediately after handoff (+120ms): DerpFrog exit ghost IS drawing pixels while UglyCat waits in the wings!
+  rafCb(1136);
+  assert.equal(reportedRects.length, 0, 'default __home__ pet must wait briefly while retiring task pet plays exit animation');
+  assert.ok(frameFillCalls > 200, `retiring task pet exit ghost must still render pixels on screen (got ${frameFillCalls})`);
+
+  // After handoff delay (+460ms from 1136 -> 1600ms): UglyCat drops in cleanly and becomes interactive!
+  rafCb(1600);
+  assert.equal(reportedRects.length, 1, 'default __home__ pet must enter cleanly after exit curtain-call delay');
+  assert.ok(frameFillCalls > 200, 'entering default pet must draw pixels during drop-in bounce');
 });

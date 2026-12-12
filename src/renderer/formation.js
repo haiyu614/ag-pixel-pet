@@ -212,7 +212,7 @@ function computeFormationTargets(params) {
     for (let gIdx = 0; gIdx < visibleGroups.length; gIdx++) {
       const group = visibleGroups[gIdx];
       const subs = group.subagents || [];
-      const custom = freePositions[group.id];
+      const custom = freePositions[group.id] || (visibleGroups.length === 1 ? freePositions['__home__'] : null);
 
       if (custom) {
         const mainX = clamp(custom.x, 0, Math.max(0, workArea.width - mainSize));

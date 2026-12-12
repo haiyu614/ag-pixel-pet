@@ -680,3 +680,88 @@ test('Overlay browser scripts and overlay.js boot & draw pixels cleanly in share
   assert.ok(drawCalls > 200, `overlay.js tick must draw 48x48 sprite pixels (got ${drawCalls} fillRect calls)`);
   assert.ok(Array.isArray(reportedRects) && reportedRects.length === 1, 'overlay.js must report pet interactive hitbox');
 });
+
+test('Overlay preserves exact pet position with zero teleport when transitioning Idle -> Task -> Idle (even with stale task freePositions)', async () => {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const rendererDir = path.resolve(__dirname, '../src/renderer');
+  const html = fs.readFileSync(path.join(rendererDir, 'overlay.html'), 'utf8');
+  const scriptSrcs = [];
+  const re = /<script\s+src="([^"]+)"/g;
+  let m;
+  while ((m = re.exec(html)) !== null) scriptSrcs.push(m[1]);
+
+  let snapshotCb = null;
+  let rafCb = null;
+  const savedPositions = {};
+  let reportedRects = [];
+  const fakeCtx = {
+    setTransform() {}, clearRect() {}, save() {}, restore() {}, fillRect() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, setLineDash() {},
+    measureText() { return { width: 20 }; }, fillText() {}
+  };
+  const mkEl = () => ({
+    style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} },
+    dataset: {}, addEventListener() {}, appendChild() {}, remove() {},
+    getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 30 }; },
+    querySelectorAll() { return []; }, getContext() { return fakeCtx; }
+  });
+  const els = { canvas: mkEl(), 'ui-layer': mkEl(), 'boss-pip': mkEl(), 'boss-dot': mkEl(), 'boss-label': mkEl() };
+
+  const ctx = vm.createContext({
+    console, Math, Date, Uint8Array, Map, Set, Number, String, Boolean, Array, Object,
+    AudioContext: undefined, innerWidth: 1536, innerHeight: 824, devicePixelRatio: 1,
+    performance: { now: () => 1000 },
+    requestAnimationFrame: (cb) => { rafCb = cb; },
+    addEventListener() {},
+    document: { getElementById: (id) => els[id] || mkEl(), createElement: () => mkEl(), documentElement: mkEl(), body: mkEl() },
+    agPetApi: {
+      reportHitRects(r) { reportedRects = r; },
+      setDragging() {}, focusAntigravity() {}, openContextMenu() {}, openQuickDispatch() {}, updateSettings() {},
+      saveFreePosition(id, pos) { savedPositions[id] = pos; },
+      onWorkArea() {}, onSettings() {}, onTelemetry() {}, onCue() {},
+      onSnapshot(cb) { snapshotCb = cb; },
+      getInitialState: () => Promise.resolve({
+        workArea: { width: 1536, height: 824 },
+        settings: {
+          character: 'derpfrog', colorMode: 'signature', palette: 'dmg', scale: 2,
+          formation: 'bottom_lineup', antiDisturb: 'off', bossMode: false, visible: true
+        },
+        // Home is at (320, 410), while conv-1 has a STALE old coordinate (1380, 120)!
+        freePositions: { __home__: { x: 320, y: 410 }, 'conv-1': { x: 1380, y: 120 } },
+        snapshot: {
+          isAllIdle: true, topTaskCount: 0, subagentCount: 0,
+          groups: [{ id: '__home__', taskNumber: 0, pet: { id: '__home__', isHome: true, taskNumber: 0, state: 'idle' }, subagents: [] }]
+        }
+      })
+    }
+  });
+  ctx.window = ctx;
+
+  for (const rel of scriptSrcs) {
+    vm.runInContext(fs.readFileSync(path.resolve(rendererDir, rel), 'utf8'), ctx, { filename: rel });
+  }
+  await new Promise((r) => setTimeout(r, 20));
+  rafCb(1016); // Frame 1: idle pet positioned at (320, 410)
+
+  // Task conv-1 starts -> must stay right at (320, 410) instead of teleporting to stale (1380, 120)!
+  snapshotCb({
+    isAllIdle: false, topTaskCount: 1, subagentCount: 0, lastUpdatedId: 'conv-1',
+    groups: [{
+      id: 'conv-1', taskNumber: 1,
+      pet: { id: 'conv-1', isHome: false, isSubagent: false, taskNumber: 1, badge: '#1', state: 'running', steps: [] },
+      subagents: []
+    }]
+  });
+  rafCb(1032);
+  assert.deepEqual(savedPositions['conv-1'], { x: 320, y: 410 }, 'newly started task must stay at idle pet live position');
+  assert.ok(Math.abs(reportedRects[0].x - (320 - 4)) <= 1, `pet hitbox X must stay at 320 (got ${reportedRects[0].x})`);
+
+  // Task conv-1 finishes -> idle __home__ returns right at (320, 410) with zero teleport!
+  snapshotCb({
+    isAllIdle: true, topTaskCount: 0, subagentCount: 0,
+    groups: [{ id: '__home__', taskNumber: 0, pet: { id: '__home__', isHome: true, taskNumber: 0, state: 'idle' }, subagents: [] }]
+  });
+  rafCb(1048);
+  assert.deepEqual(savedPositions['__home__'], { x: 320, y: 410 }, 'returning to idle must keep exact live task position');
+});

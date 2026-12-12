@@ -717,6 +717,39 @@
       if (info.untilMs <= nowWallMs) pokeMap.delete(pid);
     }
 
+    // Preserve exact live screen position across Idle <-> Active Task transitions (zero teleport!)
+    const nextVisibleIds = new Set(visibleList.map((v) => v.pet.id));
+    let transitionOrigin = null;
+
+    if (entities.has('__home__') && !nextVisibleIds.has('__home__')) {
+      const homeEnt = entities.get('__home__');
+      const clampX = Math.max(0, Math.min(workArea.width - homeEnt.size, homeEnt.x));
+      const clampY = Math.max(0, Math.min(workArea.height - homeEnt.size, homeEnt.y));
+      transitionOrigin = { x: clampX, y: clampY };
+      freePositions['__home__'] = { x: clampX, y: clampY };
+      const firstTop = visibleList.find((v) => !v.pet.isHome && !v.pet.isSubagent);
+      if (firstTop) {
+        freePositions[firstTop.groupId] = { x: clampX, y: clampY };
+        window.agPetApi.saveFreePosition(firstTop.groupId, { x: clampX, y: clampY });
+        window.agPetApi.saveFreePosition('__home__', { x: clampX, y: clampY });
+      }
+    } else if (!entities.has('__home__') && nextVisibleIds.has('__home__')) {
+      let retiringTop = null;
+      for (const e of entities.values()) {
+        if (!e.isSubagent) {
+          retiringTop = e;
+          break;
+        }
+      }
+      if (retiringTop) {
+        const clampX = Math.max(0, Math.min(workArea.width - retiringTop.size, retiringTop.x));
+        const clampY = Math.max(0, Math.min(workArea.height - retiringTop.size, retiringTop.y));
+        transitionOrigin = { x: clampX, y: clampY };
+        freePositions['__home__'] = { x: clampX, y: clampY };
+        window.agPetApi.saveFreePosition('__home__', { x: clampX, y: clampY });
+      }
+    }
+
     lastFormationResult = computeFormationTargets({
       groups: snapshot.groups || [],
       workArea,
@@ -747,6 +780,14 @@
       }
     }
 
+    let firstExistingTop = null;
+    for (const e of entities.values()) {
+      if (!e.isSubagent) {
+        firstExistingTop = e;
+        break;
+      }
+    }
+
     let chaseSlotIdx = 0;
 
     for (let i = 0; i < visibleList.length; i++) {
@@ -757,7 +798,11 @@
       const charId = resolveCharacterForTask(settings, pet.taskNumber);
       let ent = entities.get(pet.id);
       if (!ent) {
-        const origin = (tgt.parentId && entities.get(tgt.parentId)) || entities.get('__home__') || tgt;
+        const origin = (tgt.parentId && entities.get(tgt.parentId))
+          || transitionOrigin
+          || firstExistingTop
+          || entities.get('__home__')
+          || tgt;
         ent = {
           x: origin.x,
           y: origin.y,
@@ -776,6 +821,9 @@
           effectiveState: pet.state
         };
         entities.set(pet.id, ent);
+        if (!pet.isHome && !firstExistingTop && !tgt.isSubagent) {
+          firstExistingTop = ent;
+        }
         if (!pet.isHome) {
           const spawnPal = resolvePetPalette(pal, getTaskPalette(settings.palette, pet.taskNumber), charId, settings.colorMode);
           particles.emitSplit(origin.x + tgt.size / 2, origin.y + tgt.size / 2, tgt.isSubagent ? 8 : 14, spawnPal);

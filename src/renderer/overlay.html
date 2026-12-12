@@ -371,11 +371,35 @@
       background: var(--ui-alert-bg);
       animation: lcdBlink 0.5s steps(2) infinite;
     }
+
+    /* Full-screen invisible drag shield (1/255 alpha keeps Windows DWM pointer capture 100% solid!) */
+    #drag-shield {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: none;
+      pointer-events: auto;
+      background: rgba(128, 128, 128, 0.005);
+      cursor: grabbing;
+      z-index: 9999;
+    }
+
+    body.dragging #drag-shield {
+      display: block;
+    }
+
+    body.dragging .pixel-bubble,
+    body.dragging .overflow-drawer {
+      pointer-events: none !important;
+      opacity: 0.72;
+    }
   </style>
 </head>
 <body>
   <canvas id="canvas"></canvas>
   <div id="ui-layer"></div>
+  <div id="drag-shield"></div>
   <div id="boss-pip" class="boss-pip" title="极简模式：点击恢复桌宠，右键打开菜单">
     <span class="boss-dot" id="boss-dot"></span>
     <span id="boss-label">PET 待机</span>

@@ -615,6 +615,8 @@ test('Overlay browser scripts and overlay.js boot & draw pixels cleanly in share
     classList: { add() {}, remove() {}, toggle() {} },
     dataset: {},
     addEventListener() {},
+    setPointerCapture() {},
+    releasePointerCapture() {},
     appendChild() {},
     remove() {},
     getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 30 }; },
@@ -624,6 +626,7 @@ test('Overlay browser scripts and overlay.js boot & draw pixels cleanly in share
   const els = {
     canvas: mkEl(),
     'ui-layer': mkEl(),
+    'drag-shield': mkEl(),
     'boss-pip': mkEl(),
     'boss-dot': mkEl(),
     'boss-label': mkEl()
@@ -702,11 +705,12 @@ test('Overlay preserves exact pet position with zero teleport when transitioning
   };
   const mkEl = () => ({
     style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} },
-    dataset: {}, addEventListener() {}, appendChild() {}, remove() {},
+    dataset: {}, addEventListener() {}, setPointerCapture() {}, releasePointerCapture() {},
+    appendChild() {}, remove() {},
     getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 30 }; },
     querySelectorAll() { return []; }, getContext() { return fakeCtx; }
   });
-  const els = { canvas: mkEl(), 'ui-layer': mkEl(), 'boss-pip': mkEl(), 'boss-dot': mkEl(), 'boss-label': mkEl() };
+  const els = { canvas: mkEl(), 'ui-layer': mkEl(), 'drag-shield': mkEl(), 'boss-pip': mkEl(), 'boss-dot': mkEl(), 'boss-label': mkEl() };
 
   const ctx = vm.createContext({
     console, Math, Date, Uint8Array, Map, Set, Number, String, Boolean, Array, Object,
@@ -754,9 +758,9 @@ test('Overlay preserves exact pet position with zero teleport when transitioning
     }]
   });
   rafCb(1032);
-  assert.equal(savedPositions['conv-1'].x, 320, 'newly started task must stay at idle pet live X');
-  assert.equal(savedPositions['conv-1'].y, 410, 'newly started task must stay at idle pet live Y');
-  assert.ok(Math.abs(reportedRects[0].x - (320 - 4)) <= 1, `pet hitbox X must stay at 320 (got ${reportedRects[0].x})`);
+  assert.equal(savedPositions['conv-1'], undefined, 'auto-inheriting idle spot must NOT pollute persistent task freePositions');
+  assert.ok(Math.abs(reportedRects[0].x - (320 - 4 - 6)) <= 1, `pet hitbox X must stay at 320 (got ${reportedRects[0].x})`);
+  assert.ok(Math.abs(reportedRects[0].y - (410 - 18 - 6)) <= 1, `pet hitbox Y must stay at 410 (got ${reportedRects[0].y})`);
 
   // Task conv-1 finishes -> idle __home__ returns right at (320, 410) with zero teleport!
   snapshotCb({
@@ -766,4 +770,189 @@ test('Overlay preserves exact pet position with zero teleport when transitioning
   rafCb(1048);
   assert.equal(savedPositions['__home__'].x, 320, 'returning to idle must keep exact live task X');
   assert.equal(savedPositions['__home__'].y, 410, 'returning to idle must keep exact live task Y');
+});
+
+test('computeFormationTargets guarantees zero bounding-box overlap when multiple tasks share duplicate saved freePositions', () => {
+  const workArea = { width: 1536, height: 824 };
+  const groups = [1, 2, 3].map((n) => ({
+    id: `conv-${n}`,
+    taskNumber: n,
+    pet: { id: `conv-${n}`, isHome: false, isSubagent: false, taskNumber: n, badge: `#${n}`, state: 'running' },
+    subagents: n === 1 ? [{ id: 'sub-1a', parentId: 'conv-1', isSubagent: true, taskNumber: 1, badge: '1a', state: 'dancing' }] : []
+  }));
+  const duplicateSaved = {
+    'conv-1': { x: 1416, y: 553 },
+    'conv-2': { x: 1416, y: 553 },
+    'conv-3': { x: 1416, y: 553 },
+    'sub-1a': { x: 1416, y: 553 }
+  };
+
+  for (const formation of ['free_scatter', 'bottom_lineup', 'right_stack']) {
+    const res = computeFormationTargets({
+      groups,
+      workArea,
+      scale: 2.5, // 120px large sprites
+      formation,
+      maxVisibleGroups: 5,
+      freePositions: duplicateSaved
+    });
+    const list = Object.entries(res.targets);
+    assert.equal(list.length, 4, `${formation}: all 4 pets must have targets`);
+    for (let i = 0; i < list.length; i++) {
+      const [idA, a] = list[i];
+      assert.ok(a.x >= 0 && a.x + a.size <= workArea.width, `${formation}: ${idA} X within workArea`);
+      assert.ok(a.y >= 0 && a.y + a.size <= workArea.height, `${formation}: ${idA} Y within workArea`);
+      for (let j = i + 1; j < list.length; j++) {
+        const [idB, b] = list[j];
+        const overlapX = a.x < b.x + b.size && b.x < a.x + a.size;
+        const overlapY = a.y < b.y + b.size && b.y < a.y + a.size;
+        assert.ok(!(overlapX && overlapY), `${formation}: ${idA} (${a.x},${a.y}) and ${idB} (${b.x},${b.y}) must NOT overlap`);
+      }
+    }
+  }
+});
+
+test('Active running task pet can be freely dragged to any screen location and persists position cleanly', async () => {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const rendererDir = path.resolve(__dirname, '../src/renderer');
+  const html = fs.readFileSync(path.join(rendererDir, 'overlay.html'), 'utf8');
+  const scriptSrcs = [];
+  const re = /<script\s+src="([^"]+)"/g;
+  let m;
+  while ((m = re.exec(html)) !== null) scriptSrcs.push(m[1]);
+
+  let rafCb = null;
+  let telemetryCb = null;
+  const winListeners = {};
+  const draggingCalls = [];
+  const savedPositions = {};
+  let reportedRects = [];
+  const bodyClasses = new Set();
+
+  const fakeCtx = {
+    setTransform() {}, clearRect() {}, save() {}, restore() {}, fillRect() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, setLineDash() {},
+    measureText() { return { width: 20 }; }, fillText() {}
+  };
+  const mkEl = (isBody = false) => ({
+    style: { setProperty() {} },
+    classList: {
+      add(c) { if (isBody) bodyClasses.add(c); },
+      remove(c) { if (isBody) bodyClasses.delete(c); },
+      toggle() {}
+    },
+    dataset: {},
+    addEventListener() {},
+    setPointerCapture() {},
+    releasePointerCapture() {},
+    appendChild() {},
+    remove() {},
+    getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 30 }; },
+    querySelectorAll() { return []; },
+    getContext() { return fakeCtx; }
+  });
+  const bodyEl = mkEl(true);
+  const els = { canvas: mkEl(), 'ui-layer': mkEl(), 'drag-shield': mkEl(), 'boss-pip': mkEl(), 'boss-dot': mkEl(), 'boss-label': mkEl() };
+
+  let nowPerf = 1000;
+  const ctx = vm.createContext({
+    console, Math, Date, Uint8Array, Map, Set, Number, String, Boolean, Array, Object,
+    PointerEvent: function PointerEvent() {},
+    AudioContext: undefined, innerWidth: 1536, innerHeight: 824, devicePixelRatio: 1,
+    performance: { now: () => nowPerf },
+    requestAnimationFrame: (cb) => { rafCb = cb; },
+    addEventListener(type, fn) {
+      if (!winListeners[type]) winListeners[type] = [];
+      winListeners[type].push(fn);
+    },
+    document: { getElementById: (id) => els[id] || mkEl(), createElement: () => mkEl(), documentElement: mkEl(), body: bodyEl },
+    agPetApi: {
+      reportHitRects(r) { reportedRects = r; },
+      setDragging(v) { draggingCalls.push(v); },
+      focusAntigravity() {}, openContextMenu() {}, openQuickDispatch() {}, updateSettings() {},
+      saveFreePosition(id, pos) { savedPositions[id] = pos; },
+      onWorkArea() {}, onSettings() {}, onSnapshot() {}, onCue() {},
+      onTelemetry(cb) { telemetryCb = cb; },
+      getInitialState: () => Promise.resolve({
+        workArea: { width: 1536, height: 824 },
+        settings: {
+          character: 'uglycat', colorMode: 'signature', palette: 'dmg', scale: 2.5,
+          formation: 'bottom_lineup', antiDisturb: 'dodge', bossMode: false, visible: true
+        },
+        freePositions: {},
+        snapshot: {
+          isAllIdle: false, topTaskCount: 2, subagentCount: 0, lastUpdatedId: 'task-1',
+          groups: [
+            { id: 'task-1', taskNumber: 1, pet: { id: 'task-1', isHome: false, isSubagent: false, taskNumber: 1, badge: '#1', state: 'running', steps: [] }, subagents: [] },
+            { id: 'task-2', taskNumber: 2, pet: { id: 'task-2', isHome: false, isSubagent: false, taskNumber: 2, badge: '#2', state: 'dancing', steps: [] }, subagents: [] }
+          ]
+        }
+      })
+    }
+  });
+  ctx.window = ctx;
+
+  for (const rel of scriptSrcs) {
+    vm.runInContext(fs.readFileSync(path.resolve(rendererDir, rel), 'utf8'), ctx, { filename: rel });
+  }
+  await new Promise((r) => setTimeout(r, 20));
+  rafCb(1016); // Spawn task-1 and task-2 in bottom_lineup
+
+  // Hit-box 0 corresponds to task-1 (top-level #1)
+  const pet1Rect = reportedRects[0];
+  const startX = pet1Rect.x + 60;
+  const startY = pet1Rect.y + 60;
+  const emptyTarget = { closest: () => null };
+
+  // 1. Pointer down on active task #1 -> activates #drag-shield & setDragging(true)
+  for (const fn of winListeners.pointerdown || []) {
+    fn({ button: 0, pointerId: 1, clientX: startX, clientY: startY, target: emptyTarget });
+  }
+  assert.equal(bodyClasses.has('dragging'), true, 'pointerdown on active pet must activate drag-shield class');
+  assert.deepEqual(draggingCalls, [true]);
+
+  // 2. Drag smoothly across screen to (420, 210)
+  nowPerf = 1040;
+  for (const fn of winListeners.pointermove || []) {
+    fn({ buttons: 1, pointerId: 1, clientX: 420, clientY: 210, target: emptyTarget });
+  }
+  rafCb(1040);
+
+  // 3. Also test OS telemetry fallback if pointermove paused while dragging to (500, 240)
+  nowPerf = 1120;
+  telemetryCb({ cursor: { x: 500, y: 240 }, lmbDown: true, fgAntigravity: false, typingActive: false, typingRate: 0, fullscreen: false });
+  rafCb(1120);
+
+  // 4. Pointer up -> finishes drag, disables drag-shield, persists new coordinate!
+  for (const fn of winListeners.pointerup || []) {
+    fn({ pointerId: 1, clientX: 500, clientY: 240, target: emptyTarget });
+  }
+  assert.equal(bodyClasses.has('dragging'), false, 'pointerup must deactivate drag-shield');
+  assert.deepEqual(draggingCalls, [true, false]);
+  assert.ok(savedPositions['task-1'], 'dragged active task must persist its custom position');
+  const savedX = savedPositions['task-1'].x;
+  const savedY = savedPositions['task-1'].y;
+
+  // 5. Subsequent animation frames must keep task-1 right at its dragged spot (never snap back to queue!)
+  for (let t = 1136; t <= 1300; t += 16) rafCb(t);
+  assert.ok(Math.abs(reportedRects[0].x - (savedX - 4 - 6)) <= 2, `task-1 must stay at dragged X=${savedX} (got hitbox ${reportedRects[0].x})`);
+  assert.ok(Math.abs(reportedRects[0].y - (savedY - 18 - 6)) <= 2, `task-1 must stay at dragged Y=${savedY} (got hitbox ${reportedRects[0].y})`);
+
+  // 6. Dragging task-2 directly by its .pixel-bubble (non-button header) also moves & persists task-2!
+  const bubbleTarget = {
+    closest: (sel) => (sel === '.pixel-bubble' ? { dataset: { petId: 'task-2' } } : null)
+  };
+  nowPerf = 1320;
+  for (const fn of winListeners.pointerdown || []) {
+    fn({ button: 0, pointerId: 2, clientX: 1200, clientY: 640, target: bubbleTarget });
+  }
+  nowPerf = 1360;
+  for (const fn of winListeners.pointermove || []) {
+    fn({ buttons: 1, pointerId: 2, clientX: 800, clientY: 320, target: bubbleTarget });
+  }
+  for (const fn of winListeners.pointerup || []) {
+    fn({ pointerId: 2, clientX: 800, clientY: 320, target: bubbleTarget });
+  }
+  assert.ok(savedPositions['task-2'], 'dragging active task by its bubble must also persist position');
 });

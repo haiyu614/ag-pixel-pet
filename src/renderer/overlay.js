@@ -4,6 +4,7 @@
   const canvas = document.getElementById('canvas');
   const ctx = canvas.getContext('2d');
   const uiLayer = document.getElementById('ui-layer');
+  const dragShield = document.getElementById('drag-shield');
   const bossPipEl = document.getElementById('boss-pip');
   const bossDotEl = document.getElementById('boss-dot');
   const bossLabelEl = document.getElementById('boss-label');
@@ -53,6 +54,7 @@
     maxVisibleGroups: 5
   };
   let freePositions = {};
+  let sessionAnchors = {}; // Ephemeral per-run anchors (zero teleport without polluting persistent settings!)
   let snapshot = {
     isAllIdle: true,
     topTaskCount: 0,
@@ -63,6 +65,7 @@
   let telemetry = {
     cursor: { x: -999, y: -999 },
     altHeld: false,
+    lmbDown: undefined,
     fgAntigravity: false,
     typingActive: false,
     typingRate: 0,
@@ -78,6 +81,7 @@
   let expandedPetId = null;
   let overflowDrawerOpen = false;
   let dragState = null;
+  let suppressClickUntilMs = 0;
   let lastClickInfo = { petId: null, timeMs: 0 };
 
   // Living micro-interaction state (A2 poke + dispatch toast + calm idle tea)
@@ -291,7 +295,8 @@
 
       const poke = pokeMap.get(pet.id);
       const isPoked = Boolean(poke && poke.untilMs > now);
-      const isExpanded = expandedPetId === pet.id || hoveredPetId === pet.id;
+      const isDragging = Boolean(dragState);
+      const isExpanded = !isDragging && (expandedPetId === pet.id || hoveredPetId === pet.id);
       const isErr = pet.state === 'error' || (pet.state === 'alert' && pet.isError);
       const isDecision = pet.state === 'needs_input' || pet.needsInput || ent.effectiveState === 'chase';
       const isAlert = isErr || isDecision;
@@ -318,13 +323,14 @@
         el.className = 'pixel-bubble';
         el.dataset.petId = pet.id;
         el.addEventListener('mouseenter', () => {
-          hoveredPetId = pet.id;
+          if (!dragState) hoveredPetId = pet.id;
         });
         el.addEventListener('mouseleave', () => {
           if (hoveredPetId === pet.id) hoveredPetId = null;
         });
         el.addEventListener('click', (e) => {
           e.stopPropagation();
+          if (Date.now() < suppressClickUntilMs) return;
           decisionChase.dismiss(pet.id);
           const btn = e.target.closest('button[data-action]');
           if (btn) {
@@ -513,7 +519,13 @@
       const { pet } = visibleList[i];
       const ent = entities.get(pet.id);
       if (!ent || ent.clickThrough) continue;
-      rects.push(getVisibleHitRect(ent, ent.effectiveState, ent.edgeSide));
+      const r = getVisibleHitRect(ent, ent.effectiveState, ent.edgeSide);
+      rects.push({
+        x: Math.max(0, r.x - 6),
+        y: Math.max(0, r.y - 6),
+        w: r.w + 12,
+        h: r.h + 12
+      });
     }
 
     for (const el of bubbleDomCache.values()) {
@@ -552,8 +564,21 @@
       const ent = entities.get(pet.id);
       if (!ent || ent.clickThrough) continue;
       const r = getVisibleHitRect(ent, ent.effectiveState, ent.edgeSide);
-      if (mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h) {
+      if (mx >= r.x - 6 && mx <= r.x + r.w + 6 && my >= r.y - 6 && my <= r.y + r.h + 6) {
         return { pet, groupId, ent };
+      }
+    }
+    return null;
+  }
+
+  function findPetHitById(petId) {
+    if (!petId) return null;
+    const visibleList = getAllVisiblePets();
+    for (let i = 0; i < visibleList.length; i++) {
+      const { pet, groupId } = visibleList[i];
+      if (pet.id === petId) {
+        const ent = entities.get(pet.id);
+        if (ent && !ent.clickThrough) return { pet, groupId, ent };
       }
     }
     return null;
@@ -565,17 +590,82 @@
     return mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h;
   }
 
-  function finishDrag() {
+  function startPetDrag(hit, clientX, clientY, pointerId, fromBubble) {
+    decisionChase.dismiss(hit.pet.id);
+    hoveredPetId = null;
+    const nowPerf = performance.now();
+    dragState = {
+      petId: hit.pet.id,
+      groupId: hit.groupId,
+      posKey: hit.pet.isSubagent ? hit.pet.id : hit.groupId,
+      isSubagent: Boolean(hit.pet.isSubagent),
+      offsetX: clientX - hit.ent.x,
+      offsetY: clientY - hit.ent.y,
+      startX: clientX,
+      startY: clientY,
+      lastClientX: clientX,
+      lastClientY: clientY,
+      startedMs: nowPerf,
+      lastMoveMs: nowPerf,
+      sawLmbDown: telemetry.lmbDown === true,
+      pointerId: typeof pointerId === 'number' ? pointerId : null,
+      fromBubble: Boolean(fromBubble),
+      moved: false
+    };
+    document.body.classList.add('dragging');
+    document.body.style.cursor = 'grabbing';
+    if (dragShield && typeof dragShield.setPointerCapture === 'function' && dragState.pointerId !== null) {
+      try {
+        dragShield.setPointerCapture(dragState.pointerId);
+      } catch {
+        // ignore if pointer is already inactive
+      }
+    }
+    window.agPetApi.setDragging(true);
+  }
+
+  function updateDragPosition(clientX, clientY) {
+    if (!dragState) return;
+    const nx = clientX - dragState.offsetX;
+    const ny = clientY - dragState.offsetY;
+    if (Math.hypot(clientX - dragState.startX, clientY - dragState.startY) > 4) {
+      dragState.moved = true;
+    }
+    dragState.lastClientX = clientX;
+    dragState.lastClientY = clientY;
+    dragState.lastMoveMs = performance.now();
+
+    const ent = entities.get(dragState.petId);
+    if (ent) {
+      ent.x = Math.max(0, Math.min(workArea.width - ent.size, nx));
+      ent.y = Math.max(0, Math.min(workArea.height - ent.size, ny));
+      freePositions[dragState.posKey] = { x: ent.x, y: ent.y };
+      sessionAnchors[dragState.posKey] = { x: ent.x, y: ent.y };
+    }
+  }
+
+  function finishDrag(skipClickAction = false) {
     if (!dragState) return;
     const ds = dragState;
     dragState = null;
+
+    if (dragShield && typeof dragShield.releasePointerCapture === 'function' && ds.pointerId !== null) {
+      try {
+        dragShield.releasePointerCapture(ds.pointerId);
+      } catch {
+        // ignore
+      }
+    }
+    document.body.classList.remove('dragging');
     window.agPetApi.setDragging(false);
     document.body.style.cursor = 'default';
 
     if (ds.moved) {
+      suppressClickUntilMs = Date.now() + 200;
       const ent = entities.get(ds.petId);
       if (ent) {
         freePositions[ds.posKey] = { x: ent.x, y: ent.y };
+        sessionAnchors[ds.posKey] = { x: ent.x, y: ent.y };
         window.agPetApi.saveFreePosition(ds.posKey, { x: ent.x, y: ent.y });
         if (!ds.isSubagent && ds.posKey !== '__home__' && snapshot.topTaskCount === 1) {
           freePositions['__home__'] = { x: ent.x, y: ent.y };
@@ -585,6 +675,8 @@
       }
       return;
     }
+
+    if (skipClickAction || ds.fromBubble) return;
 
     // Detect double-click on any pet -> C2 Quick Task Dispatch!
     const now = Date.now();
@@ -607,24 +699,14 @@
     }
   }
 
-  window.addEventListener('mousemove', (e) => {
+  function handlePointerMove(e) {
     if (settings.bossMode) return;
     if (dragState) {
-      if ((e.buttons & 1) === 0) {
+      if (typeof e.buttons === 'number' && (e.buttons & 1) === 0) {
         finishDrag();
         return;
       }
-      const nx = e.clientX - dragState.offsetX;
-      const ny = e.clientY - dragState.offsetY;
-      if (Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY) > 4) {
-        dragState.moved = true;
-      }
-      const ent = entities.get(dragState.petId);
-      if (ent) {
-        ent.x = Math.max(0, Math.min(workArea.width - ent.size, nx));
-        ent.y = Math.max(0, Math.min(workArea.height - ent.size, ny));
-        freePositions[dragState.posKey] = { x: ent.x, y: ent.y };
-      }
+      updateDragPosition(e.clientX, e.clientY);
       return;
     }
 
@@ -632,15 +714,34 @@
     if (hit) {
       hoveredPetId = hit.pet.id;
       document.body.style.cursor = 'grab';
-    } else if (!e.target.closest('.pixel-bubble') && !e.target.closest('.overflow-drawer')) {
-      hoveredPetId = null;
-      document.body.style.cursor = hitTestOverflowBadge(e.clientX, e.clientY) ? 'pointer' : 'default';
+    } else {
+      const target = e.target && typeof e.target.closest === 'function' ? e.target : null;
+      if (!target || (!target.closest('.pixel-bubble') && !target.closest('.overflow-drawer'))) {
+        hoveredPetId = null;
+        document.body.style.cursor = hitTestOverflowBadge(e.clientX, e.clientY) ? 'pointer' : 'default';
+      }
     }
-  });
+  }
 
-  window.addEventListener('mousedown', (e) => {
+  function handlePointerDown(e) {
     if (settings.bossMode) return;
-    if (e.target.closest('.pixel-bubble') || e.target.closest('.overflow-drawer') || e.target.closest('.boss-pip')) return;
+    const target = e.target && typeof e.target.closest === 'function' ? e.target : null;
+    if (target && (target.closest('.overflow-drawer') || target.closest('.boss-pip'))) return;
+
+    const bubbleEl = target ? target.closest('.pixel-bubble') : null;
+    if (bubbleEl) {
+      if (e.button === 2) {
+        window.agPetApi.openContextMenu(bubbleEl.dataset ? bubbleEl.dataset.petId : null);
+        return;
+      }
+      if (e.button !== 0) return;
+      if (target.closest('button')) return;
+      const bubbleHit = findPetHitById(bubbleEl.dataset ? bubbleEl.dataset.petId : null);
+      if (bubbleHit) {
+        startPetDrag(bubbleHit, e.clientX, e.clientY, e.pointerId, true);
+      }
+      return;
+    }
 
     if (e.button === 2) {
       const hit = hitTestPet(e.clientX, e.clientY);
@@ -662,28 +763,24 @@
       return;
     }
 
-    decisionChase.dismiss(hit.pet.id);
-    dragState = {
-      petId: hit.pet.id,
-      groupId: hit.groupId,
-      posKey: hit.pet.isSubagent ? hit.pet.id : hit.groupId,
-      isSubagent: Boolean(hit.pet.isSubagent),
-      offsetX: e.clientX - hit.ent.x,
-      offsetY: e.clientY - hit.ent.y,
-      startX: e.clientX,
-      startY: e.clientY,
-      moved: false
-    };
-    document.body.style.cursor = 'grabbing';
-    window.agPetApi.setDragging(true);
-  });
+    startPetDrag(hit, e.clientX, e.clientY, e.pointerId, false);
+  }
 
-  window.addEventListener('mouseup', () => {
-    finishDrag();
-  });
+  const usePointerEvents = typeof window.PointerEvent !== 'undefined';
+  window.addEventListener(usePointerEvents ? 'pointermove' : 'mousemove', handlePointerMove);
+  window.addEventListener(usePointerEvents ? 'pointerdown' : 'mousedown', handlePointerDown);
+  window.addEventListener(usePointerEvents ? 'pointerup' : 'mouseup', () => finishDrag());
+  if (usePointerEvents) {
+    window.addEventListener('pointercancel', () => finishDrag(true));
+    if (dragShield) {
+      dragShield.addEventListener('lostpointercapture', () => {
+        if (dragState && telemetry.lmbDown === false) finishDrag();
+      });
+    }
+  }
 
   window.addEventListener('blur', () => {
-    if (dragState) finishDrag();
+    if (dragState) finishDrag(true);
   });
 
   window.addEventListener('contextmenu', (e) => {
@@ -717,6 +814,22 @@
       if (info.untilMs <= nowWallMs) pokeMap.delete(pid);
     }
 
+    // OS-level drag continuity & release safety net (guarantees smooth dragging even over edge/taskbar)
+    if (dragState) {
+      if (telemetry.lmbDown === true) dragState.sawLmbDown = true;
+      if (dragState.sawLmbDown && telemetry.lmbDown === false && (nowMs - dragState.startedMs) > 120) {
+        finishDrag();
+      } else if (
+        telemetry.cursor &&
+        telemetry.cursor.x >= 0 &&
+        telemetry.cursor.y >= 0 &&
+        (nowMs - dragState.lastMoveMs) > 40 &&
+        (Math.abs(telemetry.cursor.x - dragState.lastClientX) > 1 || Math.abs(telemetry.cursor.y - dragState.lastClientY) > 1)
+      ) {
+        updateDragPosition(telemetry.cursor.x, telemetry.cursor.y);
+      }
+    }
+
     // Preserve exact live screen position across Idle <-> Active Task transitions (zero teleport!)
     const nextVisibleIds = new Set(visibleList.map((v) => v.pet.id));
     let transitionOrigin = null;
@@ -727,11 +840,11 @@
       const clampY = Math.max(0, Math.min(workArea.height - homeEnt.size, homeEnt.y));
       transitionOrigin = { x: clampX, y: clampY };
       freePositions['__home__'] = { x: clampX, y: clampY };
+      window.agPetApi.saveFreePosition('__home__', { x: clampX, y: clampY });
+      // Anchor only in ephemeral sessionAnchors so future parallel tasks never inherit duplicate saved coords!
       const firstTop = visibleList.find((v) => !v.pet.isHome && !v.pet.isSubagent);
       if (firstTop) {
-        freePositions[firstTop.groupId] = { x: clampX, y: clampY };
-        window.agPetApi.saveFreePosition(firstTop.groupId, { x: clampX, y: clampY });
-        window.agPetApi.saveFreePosition('__home__', { x: clampX, y: clampY });
+        sessionAnchors[firstTop.groupId] = { x: clampX, y: clampY };
       }
     } else if (!entities.has('__home__') && nextVisibleIds.has('__home__')) {
       let retiringTop = null;
@@ -750,21 +863,30 @@
       }
     }
 
+    const effectiveFreePositions = { ...freePositions, ...sessionAnchors };
     lastFormationResult = computeFormationTargets({
       groups: snapshot.groups || [],
       workArea,
       scale: settings.scale || 2,
       formation: settings.formation || 'bottom_lineup',
       maxVisibleGroups: settings.maxVisibleGroups || 5,
-      freePositions
+      freePositions: effectiveFreePositions,
+      draggedPetId: dragState ? dragState.petId : null
     });
 
     const targets = lastFormationResult.targets;
     const liveIds = new Set(Object.keys(targets));
     decisionChase.prune(liveIds);
 
+    for (const anchorId of Object.keys(sessionAnchors)) {
+      if (!liveIds.has(anchorId)) delete sessionAnchors[anchorId];
+    }
+
     for (const [id, ent] of entities.entries()) {
       if (!liveIds.has(id)) {
+        if (dragState && dragState.petId === id) {
+          finishDrag(true);
+        }
         const parentEnt = ent.parentId ? entities.get(ent.parentId) : entities.get('__home__');
         if (parentEnt) {
           const mPal = resolvePetPalette(pal, getTaskPalette(settings.palette, ent.taskNumber), ent.character, settings.colorMode);
@@ -780,6 +902,7 @@
       }
     }
 
+    const hadExistingEntities = entities.size > 0;
     let firstExistingTop = null;
     for (const e of entities.values()) {
       if (!e.isSubagent) {
@@ -800,7 +923,7 @@
       if (!ent) {
         const origin = (tgt.parentId && entities.get(tgt.parentId))
           || transitionOrigin
-          || firstExistingTop
+          || (hadExistingEntities ? firstExistingTop : null)
           || entities.get('__home__')
           || tgt;
         ent = {
@@ -1040,6 +1163,11 @@
         fastTyping
       });
 
+      // Invisible 1/255-alpha hit pad keeps Windows DWM click & drag rock-solid even on transparent gaps between ears/paws
+      const hitPad = getVisibleHitRect(ent, state, ent.edgeSide);
+      ctx.fillStyle = 'rgba(128, 128, 128, 0.005)';
+      ctx.fillRect(hitPad.x, hitPad.y, hitPad.w, hitPad.h);
+
       const pixelSize = ent.size / GRID;
       renderSpriteToContext(ctx, buf, ent.x, ent.y, pixelSize, spritePal, ent.opacity);
 
@@ -1092,7 +1220,17 @@
       applyPaletteCss(getPalette(settings.palette));
     }
     if (data.freePositions) {
-      freePositions = data.freePositions;
+      const activeDragPos = dragState ? freePositions[dragState.posKey] : null;
+      const prevTaskKeys = Object.keys(freePositions).filter((k) => k !== '__home__');
+      const nextTaskKeys = Object.keys(data.freePositions).filter((k) => k !== '__home__');
+      if (prevTaskKeys.length > 0 && nextTaskKeys.length === 0) {
+        sessionAnchors = {};
+      }
+      freePositions = { ...data.freePositions };
+      if (dragState && activeDragPos) {
+        freePositions[dragState.posKey] = activeDragPos;
+        sessionAnchors[dragState.posKey] = activeDragPos;
+      }
     }
   });
 

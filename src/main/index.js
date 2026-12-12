@@ -517,6 +517,7 @@ function createTray() {
  */
 function startTelemetryLoop() {
   let hiddenByFullscreen = false;
+  let lastInteractiveAt = 0;
 
   cursorPollTimer = setInterval(() => {
     if (!overlayWin || overlayWin.isDestroyed()) return;
@@ -525,9 +526,11 @@ function startTelemetryLoop() {
     const pt = screen.getCursorScreenPoint();
     const localX = pt.x - wa.x;
     const localY = pt.y - wa.y;
+    const now = Date.now();
 
     const rawSensor = sensor ? sensor.state : {
       altHeld: false,
+      lmbDown: undefined,
       fgAntigravity: false,
       typingActive: false,
       typingRate: 0,
@@ -545,17 +548,19 @@ function startTelemetryLoop() {
       }
     }
 
-    // Dynamic OS click-through hit test
+    // Dynamic OS click-through hit test with 120ms exit grace period (eliminates click-drag start race!)
     let overInteractive = false;
     for (let i = 0; i < hitRects.length; i++) {
       const r = hitRects[i];
       if (localX >= r.x && localX <= r.x + r.w && localY >= r.y && localY <= r.y + r.h) {
         overInteractive = true;
+        lastInteractiveAt = now;
         break;
       }
     }
 
-    const wantIgnore = isDraggingOverlay ? false : !overInteractive;
+    const withinGrace = (now - lastInteractiveAt) < 120;
+    const wantIgnore = isDraggingOverlay ? false : !(overInteractive || withinGrace);
     if (wantIgnore !== ignoringMouse) {
       ignoringMouse = wantIgnore;
       overlayWin.setIgnoreMouseEvents(ignoringMouse);
@@ -567,12 +572,13 @@ function startTelemetryLoop() {
     overlayWin.webContents.send('sensor:telemetry', {
       cursor: { x: localX, y: localY },
       altHeld: rawSensor.altHeld,
+      lmbDown: rawSensor.lmbDown,
       fgAntigravity: rawSensor.fgAntigravity,
       typingActive,
       typingRate,
       fullscreen: rawSensor.fullscreen
     });
-  }, 33);
+  }, 16);
 }
 
 async function handleControlRequest(body) {

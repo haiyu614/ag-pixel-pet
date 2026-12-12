@@ -14,6 +14,9 @@ namespace AgPixelPetSensor
         public const int WH_KEYBOARD_LL = 13;
         public const int WM_KEYDOWN = 0x0100;
         public const int WM_SYSKEYDOWN = 0x0104;
+        public const int VK_LBUTTON = 0x01;
+        public const int VK_RBUTTON = 0x02;
+        public const int SM_SWAPBUTTON = 23;
         public const int VK_MENU = 0x12;
         public const int VK_LMENU = 0xA4;
         public const int VK_RMENU = 0xA5;
@@ -68,6 +71,9 @@ namespace AgPixelPetSensor
 
         [DllImport("user32.dll")]
         public static extern short GetAsyncKeyState(int vKey);
+
+        [DllImport("user32.dll")]
+        public static extern int GetSystemMetrics(int nIndex);
 
         [DllImport("user32.dll")]
         public static extern IntPtr GetForegroundWindow();
@@ -217,6 +223,10 @@ namespace AgPixelPetSensor
             try
             {
                 bool altHeld = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_MENU) & 0x8000) != 0;
+                int primaryBtn = NativeMethods.GetSystemMetrics(NativeMethods.SM_SWAPBUTTON) != 0
+                    ? NativeMethods.VK_RBUTTON
+                    : NativeMethods.VK_LBUTTON;
+                bool lmbDown = (NativeMethods.GetAsyncKeyState(primaryBtn) & 0x8000) != 0;
 
                 IntPtr fg = NativeMethods.GetForegroundWindow();
                 bool fgIsAntigravity = false;
@@ -263,8 +273,9 @@ namespace AgPixelPetSensor
 
                 string line = string.Format(
                     System.Globalization.CultureInfo.InvariantCulture,
-                    "{{\"altHeld\":{0},\"fgAntigravity\":{1},\"typingActive\":{2},\"typingRate\":{3:F2},\"fullscreen\":{4}}}",
+                    "{{\"altHeld\":{0},\"lmbDown\":{1},\"fgAntigravity\":{2},\"typingActive\":{3},\"typingRate\":{4:F2},\"fullscreen\":{5}}}",
                     altHeld ? "true" : "false",
+                    lmbDown ? "true" : "false",
                     fgIsAntigravity ? "true" : "false",
                     typingActive ? "true" : "false",
                     typingRate,

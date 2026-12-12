@@ -14,6 +14,7 @@ class WinSensorBridge extends EventEmitter {
     this.buffer = '';
     this.state = {
       altHeld: false,
+      lmbDown: undefined,
       fgAntigravity: false,
       typingActive: false,
       typingRate: 0,
@@ -45,6 +46,7 @@ class WinSensorBridge extends EventEmitter {
           const parsed = JSON.parse(line);
           this.state = {
             altHeld: Boolean(parsed.altHeld),
+            lmbDown: typeof parsed.lmbDown === 'boolean' ? parsed.lmbDown : undefined,
             fgAntigravity: Boolean(parsed.fgAntigravity),
             typingActive: Boolean(parsed.typingActive),
             typingRate: Number(parsed.typingRate) || 0,

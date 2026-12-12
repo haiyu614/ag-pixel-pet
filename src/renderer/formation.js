@@ -45,6 +45,89 @@ function placeSubagentsForCustomParent(subs, parentId, mainX, mainY, mainSize, s
   }
 }
 
+function rectsOverlap(a, b, pad = 10) {
+  const ax = a.x + a.size / 2;
+  const ay = a.y + a.size / 2;
+  const bx = b.x + b.size / 2;
+  const by = b.y + b.size / 2;
+  const minDist = (a.size + b.size) * 0.5 + pad;
+  return Math.abs(ax - bx) < minDist && Math.abs(ay - by) < minDist;
+}
+
+/**
+ * Deterministic de-overlapping pass: guarantees no two visible pets ever sit on top of each other,
+ * even when multiple conversations share identical saved freePositions or start from the same spot.
+ */
+function resolveTargetOverlaps(targets, workArea, formation, draggedPetId) {
+  const ids = Object.keys(targets);
+  if (ids.length <= 1) return;
+
+  // Keep the currently dragged pet anchored first so other pets yield around it instead of pushing it
+  ids.sort((a, b) => {
+    if (a === draggedPetId) return -1;
+    if (b === draggedPetId) return 1;
+    const ta = targets[a];
+    const tb = targets[b];
+    if (ta.groupIndex !== tb.groupIndex) return ta.groupIndex - tb.groupIndex;
+    if (ta.isSubagent !== tb.isSubagent) return ta.isSubagent ? 1 : -1;
+    return 0;
+  });
+
+  const placed = [];
+  const dirs = formation === 'right_stack'
+    ? [[0, -1], [-1, 0], [0, 1], [-1, -1], [-1, 1], [1, 0], [1, -1], [1, 1]]
+    : [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]];
+
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    const t = targets[id];
+    const pad = t.isSubagent ? 4 : 10;
+    const collides = (cand) => placed.some((p) => rectsOverlap(cand, p, Math.min(pad, p.isSubagent ? 4 : 10)));
+
+    if (id === draggedPetId || !collides(t)) {
+      placed.push(t);
+      continue;
+    }
+
+    const maxX = Math.max(0, workArea.width - t.size);
+    const maxY = Math.max(0, workArea.height - t.size);
+    const stride = Math.round(t.size + (t.isSubagent ? 6 : 14));
+    let best = null;
+    let bestDist = Infinity;
+
+    for (let ring = 1; ring <= 6 && !best; ring++) {
+      for (let d = 0; d < dirs.length; d++) {
+        const cx = clamp(t.x + dirs[d][0] * stride * ring, 0, maxX);
+        const cy = clamp(t.y + dirs[d][1] * stride * ring, 0, maxY);
+        const cand = { ...t, x: cx, y: cy };
+        if (!collides(cand)) {
+          const dist = Math.hypot(cx - t.x, cy - t.y);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = cand;
+          }
+        }
+      }
+    }
+
+    // Fallback grid scan across workArea if local rings were crowded
+    if (!best) {
+      for (let gy = maxY; gy >= 0 && !best; gy -= Math.max(32, Math.round(t.size * 0.85))) {
+        for (let gx = maxX; gx >= 0 && !best; gx -= Math.max(32, Math.round(t.size * 0.85))) {
+          const cand = { ...t, x: gx, y: gy };
+          if (!collides(cand)) best = cand;
+        }
+      }
+    }
+
+    if (best) {
+      t.x = best.x;
+      t.y = best.y;
+    }
+    placed.push(t);
+  }
+}
+
 function computeFormationTargets(params) {
   const {
     groups,            // [{ id, taskNumber, pet, subagents: [...] }]
@@ -52,7 +135,8 @@ function computeFormationTargets(params) {
     scale = 2,
     formation = 'bottom_lineup',
     maxVisibleGroups = 5,
-    freePositions = {} // { [groupId or petId]: { x, y } }
+    freePositions = {}, // { [groupId or petId]: { x, y } }
+    draggedPetId = null
   } = params;
 
   const mainSize = Math.round(48 * scale);
@@ -317,6 +401,39 @@ function computeFormationTargets(params) {
         count: overflowCount
       };
     }
+  }
+
+  resolveTargetOverlaps(targets, workArea, formation, draggedPetId);
+
+  // Keep group underline brackets aligned with resolved non-overlapping targets
+  for (let i = 0; i < groupBounds.length; i++) {
+    const gb = groupBounds[i];
+    const g = visibleGroups.find((vg) => vg.id === gb.groupId);
+    if (!g) continue;
+    const members = [targets[g.pet.id]];
+    const subs = g.subagents || [];
+    for (let s = 0; s < subs.length; s++) {
+      if (!freePositions[subs[s].id] && targets[subs[s].id]) {
+        members.push(targets[subs[s].id]);
+      }
+    }
+    const valid = members.filter(Boolean);
+    if (valid.length === 0) continue;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (let k = 0; k < valid.length; k++) {
+      const m = valid[k];
+      if (m.x < minX) minX = m.x;
+      if (m.y < minY) minY = m.y;
+      if (m.x + m.size > maxX) maxX = m.x + m.size;
+      if (m.y + m.size > maxY) maxY = m.y + m.size;
+    }
+    gb.x = minX;
+    gb.y = minY;
+    gb.w = maxX - minX;
+    gb.h = maxY - minY;
   }
 
   return { targets, groupBounds, overflowBadge, overflowGroups };

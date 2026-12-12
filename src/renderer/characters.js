@@ -398,7 +398,9 @@ function drawStatusBadge(buf, state, frame, isError, fastTyping) {
   } else if (state === 'thinking') {
     drawPattern(buf, 39, 1, ['.1111.', '1wwww1', '1w11w1', '1ww1w1', '.1111.', '..1w1.'], { '1': 1, 'w': 10 });
   } else if (state === 'nap') {
-    drawPattern(buf, 36, 7 + (frame % 2 ? -1 : 0), [
+    // Crisp animated double Z z sleeping badge clearly visible on both dark & light wallpapers
+    const shift = frame % 2 === 0 ? 0 : -1;
+    drawPattern(buf, 36, 4 + shift, [
       '1111111',
       '1wwwww1',
       '1111w11',
@@ -406,6 +408,14 @@ function drawStatusBadge(buf, state, frame, isError, fastTyping) {
       '.1w1111',
       '1wwwww1',
       '1111111'
+    ], { '1': 1, 'w': 10 });
+    drawPattern(buf, 28, 12 - shift, [
+      '111111',
+      '1wwww1',
+      '111w11',
+      '11w111',
+      '1wwww1',
+      '111111'
     ], { '1': 1, 'w': 10 });
   } else if (state === 'dodge') {
     // Cute surprise sweat drop
@@ -888,6 +898,30 @@ function renderDerpFrog(buf, state, frame, isSubagent, isError, eyeDx, fastTypin
   const step = (state === 'running' || state === 'chase' || state === 'dancing' || state === 'dodge') ? (frame % 2 === 0 ? -1 : 1) : 0;
   const ex = Math.max(-1, Math.min(1, eyeDx || 0));
 
+  // Cozy unmistakable curled/lying-on-belly sleeping pose for DerpFrog!
+  if (state === 'nap') {
+    const breath = frame % 2 === 0 ? 0 : 1;
+    // Relaxed yellow pear body lying sideways/snugly on ground
+    fillEllipse(buf, 23 + ox, 34 + oy + breath, 15.0, 8.2, 3);
+    fillEllipse(buf, 23 + ox, 34 + oy + breath, 15.0, 8.2, 2, (_x, _y, _nx, ny) => ny > 0.55);
+    fillEllipse(buf, 24 + ox, 36 + oy + breath, 10.5, 5.2, 4); // cream belly peeking out
+    // Round yellow head resting peacefully on folded dark-brown frog hands (left side)
+    fillEllipse(buf, 13 + ox, 31 + oy + breath, 6.8, 6.2, 3);
+    fillEllipse(buf, 14 + ox, 38 + oy, 4.0, 2.2, 7); // tucked brown hands under chin
+    fillEllipse(buf, 36 + ox, 39 + oy, 4.2, 2.0, 7); // relaxed webbed feet stretched back
+    applyOutline(buf);
+    // Peaceful closed sleeping eyes + cute snot/sleep bubble!
+    drawLine(buf, 9 + ox, 30 + oy + breath, 12 + ox, 30 + oy + breath, 1);
+    drawLine(buf, 15 + ox, 30 + oy + breath, 18 + ox, 30 + oy + breath, 1);
+    drawRect(buf, 12 + ox, 33 + oy + breath, 3, 1, 1);
+    if (frame % 2 === 0) {
+      fillEllipse(buf, 9 + ox, 34 + oy, 2.2, 2.2, 10);
+      setPx(buf, 8 + ox, 33 + oy, 5);
+    }
+    drawStatusBadge(buf, state, frame, isError, fastTyping);
+    return;
+  }
+
   fillTriangle(buf, 14 + ox, 33 + oy, 20 + ox, 34 + oy, 17 + ox + step, 42 + oy, 3);
   drawLine(buf, 16 + ox, 35 + oy, 17 + ox + step, 42 + oy, 2, 3);
   fillEllipse(buf, 15 + ox + step, 43 + oy, 4.5, 1.8, 7);
@@ -1056,6 +1090,30 @@ function renderGopher(buf, state, frame, isSubagent, isError, eyeDx, fastTyping)
   const { ox, oy } = getPoseOffset(state, frame);
   const fShift = (state === 'dancing' || state === 'running' || state === 'chase' || state === 'dodge') ? (frame % 2 === 0 ? -1 : 1) : 0;
   const ex = Math.max(-1, Math.min(1, eyeDx || 0));
+
+  // Cozy unmistakable curled sleeping pose for Go Gopher!
+  if (state === 'nap') {
+    const breath = frame % 2 === 0 ? 0 : 1;
+    fillEllipse(buf, 24 + ox, 34 + oy + breath, 14.5, 8.2, 3);
+    fillEllipse(buf, 24 + ox, 34 + oy + breath, 14.5, 8.2, 2, (_x, _y, _nx, ny) => ny > 0.55);
+    fillEllipse(buf, 12 + ox, 27 + oy + breath, 2.8, 2.5, 3);
+    fillEllipse(buf, 12 + ox, 27 + oy + breath, 1.3, 1.2, 2);
+    fillEllipse(buf, 24 + ox, 26 + oy + breath, 2.8, 2.5, 3);
+    fillEllipse(buf, 24 + ox, 26 + oy + breath, 1.3, 1.2, 2);
+    fillEllipse(buf, 15 + ox, 40 + oy, 3.8, 2.0, 4);
+    fillEllipse(buf, 34 + ox, 40 + oy, 3.8, 2.0, 4);
+    applyOutline(buf);
+    // Big closed white eyelids + cute snout & buck teeth peeking out while napping
+    fillEllipse(buf, 14 + ox, 32 + oy + breath, 3.4, 2.6, 10);
+    drawLine(buf, 11 + ox, 32 + oy + breath, 17 + ox, 32 + oy + breath, 1);
+    fillEllipse(buf, 22 + ox, 32 + oy + breath, 3.4, 2.6, 10);
+    drawLine(buf, 19 + ox, 32 + oy + breath, 25 + ox, 32 + oy + breath, 1);
+    fillEllipse(buf, 18 + ox, 36 + oy + breath, 3.2, 2.0, 4);
+    fillEllipse(buf, 18 + ox, 35 + oy + breath, 2.0, 1.3, 1);
+    drawRect(buf, 16 + ox, 38 + oy + breath, 4, 2, 10);
+    drawStatusBadge(buf, state, frame, isError, fastTyping);
+    return;
+  }
 
   fillEllipse(buf, 17 + ox + fShift, 42 + oy, 3.8, 2.0, 4);
   fillEllipse(buf, 31 + ox - fShift, 42 + oy, 3.8, 2.0, 4);

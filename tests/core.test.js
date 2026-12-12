@@ -476,7 +476,7 @@ test('DecisionChaseController chases cursor, waves on arrival, re-chases when mo
 test('IdleBehaviorController enters nap or peekaboo randomly after 10s idle and snaps to edge_peek near monitor borders', () => {
   const wa = { width: 1920, height: 1040 };
 
-  // 1. Random < 0.5 -> nap after 10s
+  // 1. Random < 0.45 -> nap after 10s
   const ctrlNap = new IdleBehaviorController({ idleTimeoutMs: 10000, rng: () => 0.2 });
   ctrlNap.markActivity(1000);
   const before = ctrlNap.update({ nowMs: 9500, isAllIdle: true, petX: 900, petY: 960, petSize: 64, workArea: wa });
@@ -484,12 +484,26 @@ test('IdleBehaviorController enters nap or peekaboo randomly after 10s idle and 
   const at10s = ctrlNap.update({ nowMs: 11000, isAllIdle: true, petX: 900, petY: 960, petSize: 64, workArea: wa });
   assert.equal(at10s.stateOverride, 'nap');
 
-  // 2. Random >= 0.5 -> peekaboo (bottom hide) after 10s
-  const ctrlPeek = new IdleBehaviorController({ idleTimeoutMs: 10000, rng: () => 0.55 });
+  // 2. Random >= 0.45 and r2 < 0.45 -> peekaboo (bottom hide) after 10s
+  let rollIdx = 0;
+  const ctrlPeek = new IdleBehaviorController({ idleTimeoutMs: 10000, rng: () => (rollIdx++ === 0 ? 0.6 : 0.2) });
   ctrlPeek.markActivity(1000);
   const peekRes = ctrlPeek.update({ nowMs: 11200, isAllIdle: true, petX: 900, petY: 960, petSize: 64, workArea: wa });
   assert.equal(peekRes.stateOverride, 'peekaboo');
   assert.equal(peekRes.targetY, wa.height - 64);
+
+  // 2b. Random >= 0.45 and r2 >= 0.45 -> side edge_peek even when antiDisturb is 'off'!
+  let rollIdx2 = 0;
+  const ctrlSide = new IdleBehaviorController({ idleTimeoutMs: 10000, rng: () => (rollIdx2++ === 0 ? 0.6 : 0.7) });
+  ctrlSide.markActivity(1000);
+  const sideRes = ctrlSide.update({ nowMs: 11200, isAllIdle: true, petX: 1200, petY: 600, petSize: 120, workArea: { width: 1536, height: 824 } });
+  assert.equal(sideRes.stateOverride, 'edge_peek');
+  assert.equal(sideRes.edgeSide, 'right');
+
+  // 2c. Dragging a 2.5x (120px) pet visually close to the edge (34px away) snaps cleanly into edge_peek!
+  const nearRightLarge = ctrlNap.update({ nowMs: 2000, isAllIdle: true, petX: 1382, petY: 500, petSize: 120, workArea: { width: 1536, height: 824 } });
+  assert.equal(nearRightLarge.stateOverride, 'edge_peek');
+  assert.equal(nearRightLarge.edgeSide, 'right');
 
   // Wakes up immediately when typing or task starts
   const woke = ctrlPeek.update({ nowMs: 11300, isAllIdle: true, typingActive: true, petX: 900, petY: 960, petSize: 64, workArea: wa });

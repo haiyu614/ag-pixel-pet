@@ -98,7 +98,7 @@ class TaskCoordinator extends EventEmitter {
     this.subagents = new Map();   // subId -> { id, parentId, letter, role, state, ... }
     this.nextTaskNum = 1;
     this.lastUpdatedId = null;
-    this.reconcileTimer = setInterval(() => this.reconcileStale(), 5000);
+    this.reconcileTimer = setInterval(() => this.reconcileStale(), 1000);
     if (this.reconcileTimer.unref) this.reconcileTimer.unref();
   }
 

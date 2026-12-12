@@ -38,11 +38,13 @@ class IdleBehaviorController {
 
   /**
    * Detect whether pet is close enough to the left or right monitor edge to enter edge_peek.
+   * Scales margin proportionally with petSize to compensate for transparent padding inside 48x48 sprites.
    */
   detectEdgeSide(petX, petSize, workArea) {
     if (!workArea || workArea.width <= 0) return null;
-    if (petX <= this.edgeMargin) return 'left';
-    if (petX + petSize >= workArea.width - this.edgeMargin) return 'right';
+    const margin = Math.max(this.edgeMargin, Math.round((petSize || 96) * 0.45));
+    if (petX <= margin) return 'left';
+    if (petX + petSize >= workArea.width - margin) return 'right';
     return null;
   }
 
@@ -121,19 +123,19 @@ class IdleBehaviorController {
     const idleElapsed = nowMs - this.lastActivityMs;
     const nearEdge = this.forcedEdgeSide || this.detectEdgeSide(petX, petSize, workArea);
 
-    // 1. After 10s of quiet, randomly choose 'nap' or 'peekaboo'
+    // 1. After 10s of quiet, randomly choose 'nap' (45%), bottom 'peekaboo' (25%), or side 'edge_peek' (30%)
     if (idleElapsed >= this.idleTimeoutMs && this.restMode === 'active') {
       const r = this.rng();
-      if (r < 0.5) {
+      if (r < 0.45) {
         this.restMode = 'nap';
       } else {
         this.restMode = 'peekaboo';
         if (nearEdge) {
           this.peekVariant = nearEdge === 'left' ? 'edge_left' : 'edge_right';
         } else {
-          // 65% bottom taskbar peek-a-boo, 35% scoot to nearest side border and peek
+          // ~45% bottom taskbar peek-a-boo, ~55% scoot to nearest side border and peek
           const r2 = this.rng();
-          if (r2 < 0.65) {
+          if (r2 < 0.45) {
             this.peekVariant = 'bottom';
           } else {
             const closerLeft = (petX + petSize / 2) < (workArea.width / 2);

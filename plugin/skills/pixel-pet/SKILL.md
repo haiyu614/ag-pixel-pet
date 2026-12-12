@@ -12,7 +12,7 @@ description: >-
 - 桌宠快捷交互：
   - **空闲单击**：戳一戳互动（丑橘会飙玩具车、胖蛙会捧腹大笑）
   - **双击任意桌宠**：打开快捷派活浮窗，直接输入指令在 Antigravity 中创建新对话
-  - **按住 `Alt`**：空闲防干扰模式下临时定身（显示 `PIN`），方便拖拽或右键菜单
+  - **自由拖拽与直接点击**：任意状态下直接左键单击、双击、右键或拖拽，无需按住 `Alt`，鼠标悬浮也不会虚化。
 
 ## 常用控制命令（PowerShell）
 
@@ -44,6 +44,6 @@ description: >-
    - `{"action":"suppressWhenFocused","value":true}`
    - `{"action":"quietHoursEnabled","value":true}`
    - `{"action":"formation","value":"bottom_lineup" | "right_stack" | "free_scatter"}`
-   - `{"action":"antiDisturb","value":"hybrid" | "dodge" | "ghost" | "off"}`
+   - `{"action":"antiDisturb","value":"dodge" | "off"}`
    - `{"action":"scale","value":1.5 | 2 | 2.5}`
    - `{"action":"sound","value":true}` / `{"action":"typingSensor","value":true}` / `{"action":"poke"}`

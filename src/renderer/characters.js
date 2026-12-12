@@ -1097,10 +1097,11 @@ function renderGopher(buf, state, frame, isSubagent, isError, eyeDx, fastTyping)
     drawLine(buf, 15 + ox, 17 + oy, 21 + ox, 17 + oy, 1);
     drawLine(buf, 27 + ox, 17 + oy, 33 + ox, 17 + oy, 1);
   } else {
-    const lpx = 16 + ex;
-    const rpx = 32 + ex;
-    fillEllipse(buf, lpx + ox, 17 + oy, 1.6, 1.8, 1); setPx(buf, lpx - 1 + ox, 16 + oy, 10);
-    fillEllipse(buf, rpx + ox, 17 + oy, 1.6, 1.8, 1); setPx(buf, rpx - 1 + ox, 16 + oy, 10);
+    // Centered straight-looking cute pupils (no wall-eyed divergence), tracking cursor cleanly together!
+    const lpx = 18 + ex;
+    const rpx = 30 + ex;
+    fillEllipse(buf, lpx + ox, 17 + oy, 1.7, 1.9, 1); setPx(buf, lpx - 1 + ox, 16 + oy, 10);
+    fillEllipse(buf, rpx + ox, 17 + oy, 1.7, 1.9, 1); setPx(buf, rpx - 1 + ox, 16 + oy, 10);
   }
 
   fillEllipse(buf, 21 + ox, 24 + oy, 3.2, 2.2, 4);

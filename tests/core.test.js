@@ -169,56 +169,59 @@ test('computeFormationTargets honors dragged positions anywhere on screen even d
   assert.ok(res.targets['conv-2'].y > 900);
 });
 
-test('AntiDisturbController hybrid mode: fast pass ghosts, linger dodges, Alt pins immediately', () => {
-  const ad = new AntiDisturbController();
+test('AntiDisturbController keeps pet solid & directly clickable without Alt (zero hover ghost-fade) and dodges only after lingering', () => {
+  const ad = new AntiDisturbController({ lingerThresholdSec: 0.85 });
   const wa = { width: 1920, height: 1040 };
 
-  // 1. Fast cursor contact triggers ghost fade + click-through
+  // 1. Direct hover stays 100% solid & clickable (no ghost fade, no click-through, no Alt needed!)
   const r1 = ad.update({
-    dt: 0.05,
+    dt: 0.1,
     isAllIdle: true,
-    mode: 'hybrid',
-    altHeld: false,
+    mode: 'dodge',
     petX: 1700,
-    petY: 960,
-    petSize: 64,
-    cursor: { x: 1732, y: 992 },
+    petY: 940,
+    petSize: 96,
+    cursor: { x: 1748, y: 988 },
     workArea: wa
   });
-  assert.equal(r1.clickThrough, true);
+  assert.equal(r1.opacity, 1);
+  assert.equal(r1.clickThrough, false);
+  assert.equal(r1.pinnedByAlt, false);
+  assert.equal(r1.stateOverride, null);
 
-  // 2. Lingering > 0.4s switches into active dodge movement
+  // 2. Lingering nearby >= 0.85s without clicking triggers polite dodge (still full opacity & clickable)
   let rDodge = r1;
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 10; i++) {
     rDodge = ad.update({
-      dt: 0.05,
+      dt: 0.1,
       isAllIdle: true,
-      mode: 'hybrid',
-      altHeld: false,
+      mode: 'dodge',
       petX: rDodge.x,
       petY: rDodge.y,
-      petSize: 64,
-      cursor: { x: 1732, y: 992 },
+      petSize: 96,
+      cursor: { x: 1748, y: 988 },
       workArea: wa
     });
   }
   assert.equal(rDodge.stateOverride, 'dodge');
+  assert.equal(rDodge.opacity, 1);
   assert.equal(rDodge.clickThrough, false);
 
-  // 3. Holding Alt immediately pins pet & disables click-through
-  const rPin = ad.update({
-    dt: 0.05,
+  // 3. Mode 'off' never dodges and stays solid & directly clickable
+  ad.reset();
+  const rOff = ad.update({
+    dt: 1.5,
     isAllIdle: true,
-    mode: 'hybrid',
-    altHeld: true,
-    petX: rDodge.x,
-    petY: rDodge.y,
-    petSize: 64,
-    cursor: { x: rDodge.x + 32, y: rDodge.y + 32 },
+    mode: 'off',
+    petX: 1700,
+    petY: 940,
+    petSize: 96,
+    cursor: { x: 1748, y: 988 },
     workArea: wa
   });
-  assert.equal(rPin.pinnedByAlt, true);
-  assert.equal(rPin.clickThrough, false);
+  assert.equal(rOff.opacity, 1);
+  assert.equal(rOff.clickThrough, false);
+  assert.equal(rOff.stateOverride, null);
 });
 
 test('buildSpriteBuffer produces valid and distinct 48x48 buffers for all 7 characters and states including UglyCat hybrid car ride', () => {

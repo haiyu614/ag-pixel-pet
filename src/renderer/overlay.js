@@ -42,7 +42,7 @@
     palette: 'dmg',
     scale: 2,
     formation: 'bottom_lineup',
-    antiDisturb: 'hybrid',
+    antiDisturb: 'dodge',
     suppressWhenFocused: true,
     bossMode: false,
     quietHoursEnabled: false,
@@ -797,7 +797,6 @@
             dt,
             isAllIdle: snapshot.isAllIdle && !telemetry.typingActive && !isPoked,
             mode: settings.antiDisturb,
-            altHeld: telemetry.altHeld,
             isDragging: false,
             bubbleExpanded: Boolean(expandedPetId) || isPoked,
             petX: ent.x,
@@ -808,10 +807,10 @@
           });
           ent.x = ad.x;
           ent.y = ad.y;
-          ent.opacity = ad.opacity;
-          ent.clickThrough = ad.clickThrough;
+          ent.opacity = 1;
+          ent.clickThrough = false;
           ent.facing = ad.facing;
-          ent.pinnedByAlt = ad.pinnedByAlt;
+          ent.pinnedByAlt = false;
 
           const ib = idleBehavior.update({
             nowMs: nowWallMs,
@@ -996,9 +995,7 @@
       const pixelSize = ent.size / GRID;
       renderSpriteToContext(ctx, buf, ent.x, ent.y, pixelSize, spritePal, ent.opacity);
 
-      if (ent.pinnedByAlt) {
-        drawPixelPill('PIN', ent.x + ent.size / 2, ent.y - 2, pal.ui.badgeBg, pal.ui.badgeText, pal.ui.border);
-      } else if (!pet.isHome && pet.badge) {
+      if (!pet.isHome && pet.badge) {
         const isErr = pet.state === 'error' || (pet.state === 'alert' && pet.isError);
         const bg = isErr ? taskPal.ui.alertBg : (pet.isSubagent ? taskPal.ui.subBadgeBg : taskPal.ui.badgeBg);
         const fg = isErr ? taskPal.ui.alertText : (pet.isSubagent ? taskPal.ui.subBadgeText : taskPal.ui.badgeText);

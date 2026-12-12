@@ -11,9 +11,7 @@ const FORMATIONS = {
 };
 
 const ANTI_DISTURB_MODES = {
-  HYBRID: 'hybrid',
   DODGE: 'dodge',
-  GHOST: 'ghost',
   OFF: 'off'
 };
 
@@ -47,7 +45,7 @@ const DEFAULT_SETTINGS = {
   palette: 'dmg',
   scale: 2, // 48px grid: 1.5 => 72px, 2 => 96px, 2.5 => 120px
   formation: FORMATIONS.BOTTOM_LINEUP,
-  antiDisturb: ANTI_DISTURB_MODES.HYBRID,
+  antiDisturb: ANTI_DISTURB_MODES.DODGE,
   suppressWhenFocused: true, // D1: suppress 10s mouse chase & alert sounds when Antigravity is foreground
   bossMode: false,           // D1: one-click minimal status pip mode
   quietHoursEnabled: false,  // D1: optional quiet hours mute & no-chase

@@ -64,6 +64,10 @@ function loadSettings() {
       if (!CHARACTER_IDS.includes(settings.character)) {
         settings.character = DEFAULT_SETTINGS.character;
       }
+      // Migrate legacy hover-ghost / hybrid modes cleanly to direct-click-friendly 'dodge'
+      if (!Object.values(ANTI_DISTURB_MODES).includes(settings.antiDisturb)) {
+        settings.antiDisturb = ANTI_DISTURB_MODES.DODGE;
+      }
       freePositions = data.freePositions || {};
     }
   } catch {
@@ -435,25 +439,13 @@ function buildContextMenuTemplate() {
       label: '智能防打扰设置',
       submenu: [
         {
-          label: '智能混合（划过穿透 + 停留让路）',
+          label: '空闲停留自动让路（无虚化，随时可点击）',
           type: 'radio',
-          checked: settings.antiDisturb === ANTI_DISTURB_MODES.HYBRID,
-          click: () => applySettingsPatch({ antiDisturb: ANTI_DISTURB_MODES.HYBRID })
-        },
-        {
-          label: '纯灵动闪避',
-          type: 'radio',
-          checked: settings.antiDisturb === ANTI_DISTURB_MODES.DODGE,
+          checked: settings.antiDisturb !== ANTI_DISTURB_MODES.OFF,
           click: () => applySettingsPatch({ antiDisturb: ANTI_DISTURB_MODES.DODGE })
         },
         {
-          label: '纯原地半透明穿透',
-          type: 'radio',
-          checked: settings.antiDisturb === ANTI_DISTURB_MODES.GHOST,
-          click: () => applySettingsPatch({ antiDisturb: ANTI_DISTURB_MODES.GHOST })
-        },
-        {
-          label: '关闭鼠标避让',
+          label: '关闭鼠标避让（原地待机）',
           type: 'radio',
           checked: settings.antiDisturb === ANTI_DISTURB_MODES.OFF,
           click: () => applySettingsPatch({ antiDisturb: ANTI_DISTURB_MODES.OFF })

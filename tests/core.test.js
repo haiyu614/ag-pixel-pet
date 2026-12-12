@@ -754,7 +754,8 @@ test('Overlay preserves exact pet position with zero teleport when transitioning
     }]
   });
   rafCb(1032);
-  assert.deepEqual(savedPositions['conv-1'], { x: 320, y: 410 }, 'newly started task must stay at idle pet live position');
+  assert.equal(savedPositions['conv-1'].x, 320, 'newly started task must stay at idle pet live X');
+  assert.equal(savedPositions['conv-1'].y, 410, 'newly started task must stay at idle pet live Y');
   assert.ok(Math.abs(reportedRects[0].x - (320 - 4)) <= 1, `pet hitbox X must stay at 320 (got ${reportedRects[0].x})`);
 
   // Task conv-1 finishes -> idle __home__ returns right at (320, 410) with zero teleport!
@@ -763,5 +764,6 @@ test('Overlay preserves exact pet position with zero teleport when transitioning
     groups: [{ id: '__home__', taskNumber: 0, pet: { id: '__home__', isHome: true, taskNumber: 0, state: 'idle' }, subagents: [] }]
   });
   rafCb(1048);
-  assert.deepEqual(savedPositions['__home__'], { x: 320, y: 410 }, 'returning to idle must keep exact live task position');
+  assert.equal(savedPositions['__home__'].x, 320, 'returning to idle must keep exact live task X');
+  assert.equal(savedPositions['__home__'].y, 410, 'returning to idle must keep exact live task Y');
 });

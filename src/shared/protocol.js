@@ -1,5 +1,6 @@
 'use strict';
 
+(function () {
 const DEFAULT_PORT = 47921;
 const MAX_VISIBLE_GROUPS = 5;
 
@@ -91,3 +92,4 @@ if (typeof module !== 'undefined' && module.exports) {
 if (typeof window !== 'undefined') {
   window.AgProtocol = protocolExports;
 }
+})();

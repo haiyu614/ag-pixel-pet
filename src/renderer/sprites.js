@@ -1,5 +1,6 @@
 'use strict';
 
+(function () {
 /**
  * Unified 48x48 Pixel Sprite & Particle Engine for Ag Pixel Pet v1.1.
  * Delegates pixel composition to characters.js (7 HD 48x48 characters) and
@@ -164,3 +165,4 @@ if (typeof module !== 'undefined' && module.exports) {
 if (typeof window !== 'undefined') {
   window.AgSprites = { GRID, buildSpriteBuffer, renderSpriteToContext, PixelParticleSystem };
 }
+})();

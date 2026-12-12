@@ -1,5 +1,6 @@
 'use strict';
 
+(function () {
 /**
  * 7 High-Detail 48x48 Retro Pixel Character Renderers for Ag Pixel Pet v1.1.
  *
@@ -1438,3 +1439,4 @@ if (typeof window !== 'undefined') {
     buildCharacterSprite
   };
 }
+})();

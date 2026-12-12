@@ -570,3 +570,96 @@ test('End-to-end HTTP server + hook-bridge.mjs fast non-blocking PreToolUse roun
     else if (fs.existsSync(bridgeFile)) fs.unlinkSync(bridgeFile);
   }
 });
+
+test('Overlay browser scripts and overlay.js boot & draw pixels cleanly in shared global window scope', async () => {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const rendererDir = path.resolve(__dirname, '../src/renderer');
+  const html = fs.readFileSync(path.join(rendererDir, 'overlay.html'), 'utf8');
+  const scriptSrcs = [];
+  const re = /<script\s+src="([^"]+)"/g;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    scriptSrcs.push(m[1]);
+  }
+  assert.ok(scriptSrcs.length >= 9, 'overlay.html should load all renderer scripts including overlay.js');
+
+  let drawCalls = 0;
+  let reportedRects = null;
+  let rafCb = null;
+  const fakeCtx = {
+    setTransform() {}, clearRect() {}, save() {}, restore() {},
+    fillRect() { drawCalls++; },
+    beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, setLineDash() {},
+    measureText() { return { width: 20 }; }, fillText() {}
+  };
+  const mkEl = () => ({
+    style: { setProperty() {} },
+    classList: { add() {}, remove() {}, toggle() {} },
+    dataset: {},
+    addEventListener() {},
+    appendChild() {},
+    remove() {},
+    getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 30 }; },
+    querySelectorAll() { return []; },
+    getContext() { return fakeCtx; }
+  });
+  const els = {
+    canvas: mkEl(),
+    'ui-layer': mkEl(),
+    'boss-pip': mkEl(),
+    'boss-dot': mkEl(),
+    'boss-label': mkEl()
+  };
+
+  const ctx = vm.createContext({
+    console, Math, Date, Uint8Array, Map, Set, Number, String, Boolean, Array, Object,
+    AudioContext: undefined,
+    innerWidth: 1920,
+    innerHeight: 1040,
+    devicePixelRatio: 1,
+    performance: { now: () => 1000 },
+    requestAnimationFrame: (cb) => { rafCb = cb; },
+    addEventListener() {},
+    document: {
+      getElementById: (id) => els[id] || mkEl(),
+      createElement: () => mkEl(),
+      documentElement: mkEl(),
+      body: mkEl()
+    },
+    agPetApi: {
+      reportHitRects(r) { reportedRects = r; },
+      setDragging() {}, focusAntigravity() {}, openContextMenu() {},
+      openQuickDispatch() {}, saveFreePosition() {}, updateSettings() {},
+      onWorkArea() {}, onSettings() {}, onSnapshot() {}, onTelemetry() {}, onCue() {},
+      getInitialState: () => Promise.resolve({
+        workArea: { width: 1920, height: 1040 },
+        settings: {
+          character: 'uglycat', colorMode: 'signature', palette: 'dmg', scale: 2,
+          formation: 'bottom_lineup', antiDisturb: 'hybrid', bossMode: false, visible: true
+        },
+        freePositions: { __home__: { x: 1200, y: 540 } },
+        snapshot: {
+          isAllIdle: true, topTaskCount: 0, subagentCount: 0,
+          groups: [{ id: '__home__', taskNumber: 0, pet: { id: '__home__', isHome: true, taskNumber: 0, state: 'idle' }, subagents: [] }]
+        }
+      })
+    }
+  });
+  ctx.window = ctx;
+
+  for (const rel of scriptSrcs) {
+    const fullPath = path.resolve(rendererDir, rel);
+    const code = fs.readFileSync(fullPath, 'utf8');
+    vm.runInContext(code, ctx, { filename: rel });
+  }
+
+  // Let getInitialState().then(...) resolve & schedule first tick
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(typeof rafCb === 'function', 'overlay.js must schedule requestAnimationFrame tick');
+  rafCb(1016);
+
+  assert.equal(ctx.window.AgSprites.GRID, 48);
+  assert.ok(drawCalls > 200, `overlay.js tick must draw 48x48 sprite pixels (got ${drawCalls} fillRect calls)`);
+  assert.ok(Array.isArray(reportedRects) && reportedRects.length === 1, 'overlay.js must report pet interactive hitbox');
+});
